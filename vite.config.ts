@@ -55,7 +55,17 @@ export default defineConfig({
     },
     optimizeDeps: {
       entries: ["src/router.tsx", "src/routes/**/*.tsx"],
-      holdUntilCrawlEnd: false,
+      holdUntilCrawlEnd: true,
+      include: [
+        "react",
+        "react-dom",
+        "react-dom/client",
+        "react/jsx-runtime",
+        "react/jsx-dev-runtime",
+        "firebase/app",
+        "firebase/auth",
+        "firebase/firestore",
+      ],
     },
     server: {
       host: "0.0.0.0",

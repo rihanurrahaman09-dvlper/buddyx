@@ -13,6 +13,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
 import { supabase } from "@/integrations/supabase/client";
+import { getCurrentFirebaseUser, waitForFirebaseAuth } from "@/lib/firebase-auth";
+import { getUserProfile, updateUserProfile } from "@/lib/firebase-profile";
 import { getAnimeCharacter, ANIME_CHARACTERS } from "@/lib/anime-characters";
 import { getUnlockedAccessories } from "@/lib/avatar-life";
 import { formatFounderLine } from "@/lib/founder";
@@ -42,9 +44,9 @@ function SettingsPage() {
   const profile = useQuery({
     queryKey: ["profile"],
     queryFn: async () => {
-      const r = await supabase.from("profiles").select("*").maybeSingle();
-      if (r.error) throw r.error;
-      return r.data;
+      const user = await waitForFirebaseAuth();
+      if (!user) return null;
+      return getUserProfile(user.uid);
     },
   });
 
@@ -74,8 +76,16 @@ function SettingsPage() {
   const authUser = useQuery({
     queryKey: ["auth-user"],
     queryFn: async () => {
-      const r = await supabase.auth.getUser();
-      return r.data.user;
+      const user = await waitForFirebaseAuth();
+      if (!user) return null;
+      return {
+        id: user.uid,
+        uid: user.uid,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+      };
     },
   });
 
@@ -161,12 +171,9 @@ function SettingsPage() {
     e.preventDefault();
     setBusy(true);
     try {
-      const { data } = await supabase.auth.getUser();
-      if (data.user) {
-        const r = await supabase
-          .from("profiles")
-          .upsert({ id: data.user.id, name: name.trim(), nickname: nickname.trim() });
-        if (r.error) throw r.error;
+      const user = getCurrentFirebaseUser();
+      if (user) {
+        await updateUserProfile(user.uid, { name: name.trim(), nickname: nickname.trim() });
       }
       const nextLang = preferredLanguage.trim();
       if (nextLang) {
@@ -190,8 +197,9 @@ function SettingsPage() {
       qc.setQueryData(["workspace"], next);
       await qc.invalidateQueries();
       toast.success("Profile & personal context saved!");
-    } catch {
-      toast.error("Could not save profile.");
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "";
+      toast.error(/missing firestore permissions/i.test(msg) ? msg : "Could not save profile.");
     } finally {
       setBusy(false);
     }

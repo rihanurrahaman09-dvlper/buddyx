@@ -52,6 +52,8 @@ import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
 import { useAdaptiveVoice } from "@/hooks/useAdaptiveVoice";
 import { useDeviceMode } from "@/hooks/use-device";
 import { supabase } from "@/integrations/supabase/client";
+import { getCurrentFirebaseIdToken, waitForFirebaseAuth } from "@/lib/firebase-auth";
+import { getUserProfile } from "@/lib/firebase-profile";
 import { sendToBuddy, transcribeSpeechAudio } from "@/lib/buddy.functions";
 import type { ChatAttachment } from "@/lib/buddy.server";
 import { parseGameNavigationFromText } from "@/lib/buddy-games";
@@ -203,9 +205,9 @@ function AssistantChatPage() {
   const profile = useQuery({
     queryKey: ["profile"],
     queryFn: async () => {
-      const r = await supabase.from("profiles").select("*").maybeSingle();
-      if (r.error) throw r.error;
-      return r.data;
+      const user = await waitForFirebaseAuth();
+      if (!user) return null;
+      return getUserProfile(user.uid);
     },
   });
 
@@ -247,17 +249,7 @@ function AssistantChatPage() {
 
   const mutation = useMutation({
     mutationFn: async (payload: { text: string; file?: ChatAttachment | undefined }) => {
-      const { data: sessData } = await supabase.auth.getSession();
-      let session = sessData.session;
-      if (
-        !session?.access_token ||
-        (session.expires_at && session.expires_at * 1000 - Date.now() < 60_000)
-      ) {
-        const refreshed = await supabase.auth.refreshSession().catch(() => null);
-        if (refreshed?.data?.session) {
-          session = refreshed.data.session;
-        }
-      }
+      const idToken = await getCurrentFirebaseIdToken();
 
       const bodyData = {
         text: payload.text,
@@ -269,14 +261,14 @@ function AssistantChatPage() {
       try {
         return await send({ data: bodyData });
       } catch (serverFnErr) {
-        if (!session?.access_token) {
+        if (!idToken) {
           throw serverFnErr;
         }
         const res = await fetch("/api/buddy-chat", {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
+            Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify(bodyData),
         });

@@ -3,7 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Check, X } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { getCurrentFirebaseUser } from "@/lib/firebase-auth";
+import { updateUserProfile } from "@/lib/firebase-profile";
 import { changeWorkspace } from "@/lib/workspace.functions";
 import type { BotGender, WorkspaceSettings } from "@/lib/workspace";
 import { BuddyAvatar } from "./BuddyAvatar";
@@ -47,13 +48,12 @@ export function OnboardingModal({
     e.preventDefault();
     setBusy(true);
     try {
-      const { data } = await supabase.auth.getUser();
-      if (data.user && name.trim()) {
-        await supabase.from("profiles").upsert({
-          id: data.user.id,
+      const user = getCurrentFirebaseUser();
+      if (user && name.trim()) {
+        await updateUserProfile(user.uid, {
           name: name.trim(),
           nickname: name.trim().split(" ")[0] ?? name.trim(),
-        });
+        }).catch(() => {});
       }
       await change({
         data: {

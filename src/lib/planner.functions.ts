@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { ThinkingLevel, Type } from "@google/genai";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import { getGeminiClient, isRateLimitError, withGeminiRetry } from "./gemini.server";
 import { defaultSettings, settingsSchema } from "./workspace";
 
@@ -20,7 +20,7 @@ const planResponseSchema = z.object({
 });
 
 export const assembleDaySchedule = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((value) =>
     z
       .object({

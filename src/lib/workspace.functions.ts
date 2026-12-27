@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import {
   defaultSettings,
   mergeWorkspaceSettings,
@@ -11,7 +11,7 @@ import {
 } from "./workspace";
 
 export const changeWorkspace = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((value) =>
     z
       .object({ settings: partialSettingsSchema.optional(), undo: z.boolean().default(false) })
@@ -48,7 +48,7 @@ export const changeWorkspace = createServerFn({ method: "POST" })
   });
 
 export const saveLibraryItem = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((value) =>
     z
       .object({

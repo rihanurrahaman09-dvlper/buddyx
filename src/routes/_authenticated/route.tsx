@@ -45,6 +45,8 @@ import {
 } from "@/contexts/LiveVoiceContext";
 import { useDeviceMode } from "@/hooks/use-device";
 import { supabase } from "@/integrations/supabase/client";
+import { signOutFirebase, waitForFirebaseAuth } from "@/lib/firebase-auth";
+import { getUserProfile } from "@/lib/firebase-profile";
 import { formatFounderLine } from "@/lib/founder";
 import { writeStoredPreferredLanguage } from "@/lib/language";
 import { readCachedAlarms, writeCachedAlarms } from "@/lib/offline-store";
@@ -92,8 +94,8 @@ export const Route = createFileRoute("/_authenticated")({
     };
 
     try {
-      const { data } = await supabase.auth.getSession();
-      if (!data.session?.user) throw redirectToAuth();
+      const user = await waitForFirebaseAuth();
+      if (!user) throw redirectToAuth();
     } catch (error) {
       if (isRedirect(error)) throw error;
       throw redirectToAuth();
@@ -133,9 +135,9 @@ function AuthenticatedShell() {
   const profile = useQuery({
     queryKey: ["profile"],
     queryFn: async () => {
-      const r = await supabase.from("profiles").select("*").maybeSingle();
-      if (r.error) throw r.error;
-      return r.data;
+      const user = await waitForFirebaseAuth();
+      if (!user) return null;
+      return getUserProfile(user.uid);
     },
   });
 
@@ -170,10 +172,16 @@ function AuthenticatedShell() {
     queryKey: ["auth-user"],
     staleTime: 10 * 60_000,
     queryFn: async () => {
-      const s = await supabase.auth.getSession();
-      if (s.data.session?.user) return s.data.session.user;
-      const r = await supabase.auth.getUser();
-      return r.data.user;
+      const user = await waitForFirebaseAuth();
+      if (!user) return null;
+      return {
+        id: user.uid,
+        uid: user.uid,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+      };
     },
   });
 
@@ -380,7 +388,7 @@ function AuthenticatedShell() {
 
   async function signOut() {
     voiceCtx.stopVoice();
-    await supabase.auth.signOut();
+    await signOutFirebase();
     await qc.cancelQueries();
     qc.clear();
     void navigate({ to: "/auth", replace: true });

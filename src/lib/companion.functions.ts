@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { Type, type Part } from "@google/genai";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import { getGeminiClient, isRateLimitError, withGeminiRetry } from "./gemini.server";
 import { detectNewsRegion } from "./global-news";
 import { resolvePlayableMedia } from "./media-search.server";
@@ -43,7 +43,7 @@ async function generateWithFallback(parts: Part[], systemInstruction: string) {
 }
 
 export const generateDailyRecap = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((v) =>
     z
       .object({
@@ -143,7 +143,7 @@ Student profile: class=${settings.userInfo.className || "general"}, goals=${sett
   });
 
 export const studyLibraryAction = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((v) =>
     z
       .object({
@@ -292,7 +292,7 @@ export const studyLibraryAction = createServerFn({ method: "POST" })
   });
 
 export const analyzeVisionFrame = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((v) =>
     z
       .object({
@@ -336,7 +336,7 @@ export const analyzeVisionFrame = createServerFn({ method: "POST" })
   });
 
 export const buildDailyBriefing = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((v) =>
     z
       .object({
@@ -446,7 +446,7 @@ Keep it energetic for morning or calming for evening, easy for TTS to read aloud
   });
 
 export const getStartupWelcome = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((v) =>
     z
       .object({

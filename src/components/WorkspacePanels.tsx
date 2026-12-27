@@ -4,6 +4,8 @@ import { useServerFn } from "@tanstack/react-start";
 import { Check, Trash2, Plus, Volume2, Download, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { getCurrentFirebaseUser, waitForFirebaseAuth } from "@/lib/firebase-auth";
+import { getUserProfile, updateUserProfile } from "@/lib/firebase-profile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -503,9 +505,9 @@ export function SettingsPanel({ settings }: { settings: WorkspaceSettings }) {
   const profile = useQuery({
     queryKey: ["profile"],
     queryFn: async () => {
-      const r = await supabase.from("profiles").select("*").maybeSingle();
-      if (r.error) throw r.error;
-      return r.data;
+      const user = await waitForFirebaseAuth();
+      if (!user) return null;
+      return getUserProfile(user.uid);
     },
   });
   useEffect(() => {
@@ -528,17 +530,19 @@ export function SettingsPanel({ settings }: { settings: WorkspaceSettings }) {
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
-          const { data } = await supabase.auth.getUser();
-          if (!data.user) {
+          const user = getCurrentFirebaseUser();
+          if (!user) {
             setBusy(false);
             return;
           }
-          const r = await supabase.from("profiles").upsert({ id: data.user.id, name, nickname });
-          setBusy(false);
-          if (r.error) toast.error("Could not save name");
-          else {
+          try {
+            await updateUserProfile(user.uid, { name, nickname });
             void qc.invalidateQueries({ queryKey: ["profile"] });
             toast.success("Profile saved");
+          } catch {
+            toast.error("Could not save name");
+          } finally {
+            setBusy(false);
           }
         }}
       >

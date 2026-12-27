@@ -12,7 +12,9 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:rules": "vitest run --config vitest.emulator.config.ts",
+    "test:rules:emulator": "firebase emulators:exec --project buddyx-e63c9 --only firestore \"npm run test:rules\""
   },
   "overrides": {
     "rolldown": "1.2.1",
@@ -35,6 +37,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
+    "firebase": "^13.5.1",
     "lucide-react": "^0.575.0",
     "onnxruntime-web": "^1.31.1",
     "react": "^19.2.0",
@@ -50,6 +53,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@lovable.dev/vite-tanstack-config": "2.28.0",
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.0.0",

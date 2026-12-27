@@ -1,4 +1,4 @@
-const CACHE_NAME = "buddyx-shell-v3";
+const CACHE_NAME = "buddyx-shell-v4";
 const PRECACHE_URLS = [
   "/",
   "/buddyx-logo.png",
@@ -6,6 +6,22 @@ const PRECACHE_URLS = [
   "/favicon.ico",
   "/manifest.json",
 ];
+
+function isDevOrDynamicPath(url) {
+  const p = url.pathname;
+  return (
+    p.startsWith("/_serverFn") ||
+    p.startsWith("/api/") ||
+    p.startsWith("/node_modules/") ||
+    p.startsWith("/@vite/") ||
+    p.startsWith("/@fs/") ||
+    p.startsWith("/@id/") ||
+    p.startsWith("/src/") ||
+    p.startsWith("/__vite") ||
+    url.searchParams.has("v") ||
+    url.searchParams.has("t")
+  );
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -30,7 +46,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/_serverFn") || url.pathname.startsWith("/api/")) return;
+  if (isDevOrDynamicPath(url)) return;
 
   if (req.mode === "navigate") {
     event.respondWith(

@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import { runBuddy, runVoiceTurn, friendlyError, transcribeVoiceAudio } from "./buddy.server";
 import { matchesWakePhrase } from "./wake-word";
 
@@ -14,7 +14,7 @@ const attachmentSchema = z
   .optional();
 
 export const sendToBuddy = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((d) =>
     z
       .object({
@@ -53,7 +53,7 @@ export const sendToBuddy = createServerFn({ method: "POST" })
   });
 
 export const sendVoiceTurn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((d) =>
     z
       .object({
@@ -86,7 +86,7 @@ export const sendVoiceTurn = createServerFn({ method: "POST" })
   });
 
 export const transcribeSpeechAudio = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((d) =>
     z
       .object({
@@ -104,7 +104,7 @@ export const transcribeSpeechAudio = createServerFn({ method: "POST" })
   });
 
 export const detectWakeWordAudio = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((d) =>
     z
       .object({

@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { Part } from "@google/genai";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import { getGeminiTtsClient, withGeminiRetry } from "./gemini.server";
 import { buildTtsStyleInstruction, clampVoiceTuning, liveVoiceNameForGender } from "./voice-tts";
 import { botGenderSchema, partialVoiceTuningSchema, type BotGender } from "./workspace";
@@ -16,7 +16,7 @@ function ttsVoiceForGender(gender: BotGender): "Puck" | "Kore" | "Zephyr" {
 }
 
 export const synthesizeBuddySpeech = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .inputValidator((v) =>
     z
       .object({

@@ -1,0 +1,496 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(value) {
+      return value is string && value.matches('^[A-Za-z0-9_-]{1,128}$');
+    }
+
+    function isOptionalId(data, field) {
+      return !(field in data) || data[field] == null || isValidId(data[field]);
+    }
+
+    function isStringWithMax(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalHttpsUrl(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string &&
+          data[field].size() <= maxLen &&
+          (data[field] == '' || data[field].matches('(?i)^https://.+')));
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
+    function hasServerCreatedAt(data) {
+      return ('createdAt' in data) && data.createdAt == request.time;
+    }
+
+    function isOptionalServerTimestamp(data, field) {
+      return !(field in data) || data[field] == request.time;
+    }
+
+    function hasServerUpdatedAt(data) {
+      return ('updatedAt' in data) && data.updatedAt == request.time;
+    }
+
+    // Strict immutability: if a field existed on the stored document, it MUST
+    // still exist on the updated document AND retain the exact same value.
+    function preservesImmutableField(field) {
+      return !(field in resource.data) ||
+        ((field in request.resource.data) &&
+          request.resource.data[field] == resource.data[field]);
+    }
+
+    // Prevents late-injection of arbitrary client-chosen timestamps when a field
+    // was previously absent: if present before, it must remain unchanged; if
+    // absent before, it must stay absent or be set to request.time (server only).
+    function preservesOrServerSetsTimestamp(field) {
+      return (field in resource.data)
+        ? ((field in request.resource.data) &&
+            (request.resource.data[field] == resource.data[field] ||
+              request.resource.data[field] == request.time))
+        : (!(field in request.resource.data) ||
+            request.resource.data[field] == request.time);
+    }
+
+    // Strict immutable-or-first-server-write specifically for createdAt:
+    // once present it can NEVER change (even to request.time); if absent before,
+    // it may only stay absent or be set by serverTimestamp() (request.time).
+    function preservesOrServerSetsCreatedAt() {
+      return ('createdAt' in resource.data)
+        ? (('createdAt' in request.resource.data) &&
+            request.resource.data.createdAt == resource.data.createdAt)
+        : (!('createdAt' in request.resource.data) ||
+            request.resource.data.createdAt == request.time);
+    }
+
+    function matchesAuthEmail(data) {
+      return !('email' in data) ||
+        data.email == null ||
+        (('email' in request.auth.token) &&
+          request.auth.token.email is string &&
+          data.email == request.auth.token.email);
+    }
+
+    function isValidHttpsOrEmptyUrl(url, maxLen) {
+      return url is string &&
+        url.size() <= maxLen &&
+        (url == '' || url.matches('(?i)^https://.+'));
+    }
+
+    // Clients MUST NOT write trusted auth/authz claims (emailVerified, role,
+    // isAdmin, accountStatus, etc.). Only identity metadata matching auth token
+    // and user-editable profile fields are allowed.
+    function isValidUserProfile(uid, data) {
+      return data.keys().hasOnly([
+          'uid',
+          'email',
+          'name',
+          'nickname',
+          'photoURL',
+          'providers',
+          'createdAt',
+          'updatedAt',
+          'lastLoginAt'
+        ]) &&
+        data.uid == uid &&
+        matchesAuthEmail(data) &&
+        isOptionalString(data, 'name', 120) &&
+        isOptionalString(data, 'nickname', 80) &&
+        isOptionalHttpsUrl(data, 'photoURL', 2048) &&
+        (!('providers' in data) || (data.providers is list && data.providers.size() <= 10)) &&
+        isOptionalTimestamp(data, 'createdAt') &&
+        isOptionalTimestamp(data, 'updatedAt') &&
+        isOptionalTimestamp(data, 'lastLoginAt');
+    }
+
+    function isValidVoiceTuning(vt) {
+      return vt is map &&
+        vt.keys().hasOnly(['speed', 'pitchOffset', 'warmth']) &&
+        (!('speed' in vt) || (vt.speed is number && vt.speed >= 0.75 && vt.speed <= 1.35)) &&
+        (!('pitchOffset' in vt) ||
+          (vt.pitchOffset is number && vt.pitchOffset >= -0.25 && vt.pitchOffset <= 0.25)) &&
+        (!('warmth' in vt) || (vt.warmth is int && vt.warmth >= 0 && vt.warmth <= 100));
+    }
+
+    function isValidFocusStreak(fs) {
+      return fs is map &&
+        fs.keys().hasOnly(['totalSessions', 'currentStreak', 'lastFocusDate']) &&
+        (!('totalSessions' in fs) || (fs.totalSessions is int && fs.totalSessions >= 0)) &&
+        (!('currentStreak' in fs) || (fs.currentStreak is int && fs.currentStreak >= 0)) &&
+        (!('lastFocusDate' in fs) || isStringWithMax(fs.lastFocusDate, 0, 20));
+    }
+
+    function isValidUserInfo(ui) {
+      return ui is map &&
+        ui.keys().hasOnly([
+          'className',
+          'school',
+          'goals',
+          'preferredLanguage',
+          'onboardingDone'
+        ]) &&
+        (!('className' in ui) || isStringWithMax(ui.className, 0, 100)) &&
+        (!('school' in ui) || isStringWithMax(ui.school, 0, 150)) &&
+        (!('goals' in ui) || isStringWithMax(ui.goals, 0, 400)) &&
+        (!('preferredLanguage' in ui) || isStringWithMax(ui.preferredLanguage, 0, 60)) &&
+        (!('onboardingDone' in ui) || ui.onboardingDone is bool);
+    }
+
+    function isValidAiCalibration(ac) {
+      return ac is map &&
+        ac.keys().hasOnly(['alarmLeadMinutes', 'adviceNotes', 'universalRules']) &&
+        (!('alarmLeadMinutes' in ac) ||
+          (ac.alarmLeadMinutes is int &&
+            ac.alarmLeadMinutes >= 0 &&
+            ac.alarmLeadMinutes <= 120)) &&
+        (!('adviceNotes' in ac) || (ac.adviceNotes is list && ac.adviceNotes.size() <= 25)) &&
+        (!('universalRules' in ac) ||
+          (ac.universalRules is list && ac.universalRules.size() <= 25));
+    }
+
+    function isValidWorkspaceSettingsObject(s) {
+      return s is map &&
+        s.keys().hasOnly([
+          'theme',
+          'side',
+          'panel',
+          'compact',
+          'avatar',
+          'playerSize',
+          'botGender',
+          'avatarKind',
+          'animeCharacterId',
+          'robotStyle',
+          'robotColor',
+          'avatarAccessory',
+          'customWakeWord',
+          'voiceTuning',
+          'focusStreak',
+          'focusAutoMusic',
+          'robotVolume',
+          'mediaVolume',
+          'srProgress',
+          'taskSnoozeCounts',
+          'userInfo',
+          'aiCalibration',
+          'shortcuts'
+        ]) &&
+        (!('theme' in s) ||
+          s.theme in ['night', 'dark', 'deep', 'light', 'ocean', 'sunset', 'forest', 'rose']) &&
+        (!('side' in s) || s.side in ['left', 'right']) &&
+        (!('panel' in s) ||
+          s.panel in ['topics', 'reminders', 'memories', 'library', 'planner', 'study', 'settings']) &&
+        (!('compact' in s) || s.compact is bool) &&
+        (!('avatar' in s) || s.avatar is bool) &&
+        (!('playerSize' in s) || s.playerSize in ['normal', 'large']) &&
+        (!('botGender' in s) || s.botGender in ['neutral', 'male', 'female']) &&
+        (!('avatarKind' in s) || s.avatarKind in ['robot', 'anime']) &&
+        (!('animeCharacterId' in s) ||
+          s.animeCharacterId in ['aiko', 'hana', 'rei', 'ren', 'kaito', 'sora']) &&
+        (!('robotStyle' in s) || s.robotStyle in ['classic', 'visor', 'humanoid', 'cyber']) &&
+        (!('robotColor' in s) ||
+          s.robotColor in ['auto', 'cyan', 'emerald', 'amber', 'violet', 'rose']) &&
+        (!('avatarAccessory' in s) ||
+          s.avatarAccessory in ['none', 'headphones', 'glasses', 'halo', 'crown']) &&
+        (!('customWakeWord' in s) || isStringWithMax(s.customWakeWord, 0, 40)) &&
+        (!('voiceTuning' in s) || isValidVoiceTuning(s.voiceTuning)) &&
+        (!('focusStreak' in s) || isValidFocusStreak(s.focusStreak)) &&
+        (!('focusAutoMusic' in s) || s.focusAutoMusic is bool) &&
+        (!('robotVolume' in s) ||
+          (s.robotVolume is int && s.robotVolume >= 0 && s.robotVolume <= 100)) &&
+        (!('mediaVolume' in s) ||
+          (s.mediaVolume is int && s.mediaVolume >= 0 && s.mediaVolume <= 100)) &&
+        (!('srProgress' in s) || (s.srProgress is map && s.srProgress.keys().size() <= 500)) &&
+        (!('taskSnoozeCounts' in s) ||
+          (s.taskSnoozeCounts is map && s.taskSnoozeCounts.keys().size() <= 500)) &&
+        (!('userInfo' in s) || isValidUserInfo(s.userInfo)) &&
+        (!('aiCalibration' in s) || isValidAiCalibration(s.aiCalibration)) &&
+        (!('shortcuts' in s) || (s.shortcuts is list && s.shortcuts.size() <= 8));
+    }
+
+    function isValidWorkspaceSettings(uid, data) {
+      return data.keys().hasOnly(['uid', 'settings', 'versions', 'updatedAt']) &&
+        data.uid == uid &&
+        isValidWorkspaceSettingsObject(data.settings) &&
+        (!('versions' in data) || (data.versions is list && data.versions.size() <= 10)) &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidTopic(uid, data) {
+      return data.keys().hasOnly(['uid', 'title', 'createdAt', 'updatedAt']) &&
+        data.uid == uid &&
+        isStringWithMax(data.title, 1, 200) &&
+        isOptionalTimestamp(data, 'createdAt') &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidMessage(uid, data) {
+      return data.keys().hasOnly(['uid', 'topicId', 'role', 'content', 'createdAt']) &&
+        data.uid == uid &&
+        isValidId(data.topicId) &&
+        data.role in ['user', 'assistant', 'system'] &&
+        isStringWithMax(data.content, 1, 40000) &&
+        isOptionalTimestamp(data, 'createdAt');
+    }
+
+    function isValidMemory(uid, data) {
+      return data.keys().hasOnly(['uid', 'content', 'tag', 'contentLower', 'createdAt']) &&
+        data.uid == uid &&
+        isStringWithMax(data.content, 1, 8000) &&
+        (!('tag' in data) ||
+          data.tag in ['PERMANENT', 'ADVICE', 'CHAT_LEARNED', 'UNIVERSAL', 'GENERAL']) &&
+        isOptionalString(data, 'contentLower', 8000) &&
+        isOptionalTimestamp(data, 'createdAt');
+    }
+
+    function isValidReminder(uid, data) {
+      return data.keys().hasOnly(['uid', 'title', 'dueAt', 'done', 'recurrence', 'createdAt']) &&
+        data.uid == uid &&
+        isStringWithMax(data.title, 1, 300) &&
+        data.dueAt is timestamp &&
+        data.done is bool &&
+        data.recurrence in ['once', 'daily', 'weekly'] &&
+        isOptionalTimestamp(data, 'createdAt');
+    }
+
+    function isValidPlannerTask(uid, data) {
+      return data.keys().hasOnly(['uid', 'title', 'day', 'done', 'createdAt']) &&
+        data.uid == uid &&
+        isStringWithMax(data.title, 1, 300) &&
+        data.day is string &&
+        data.day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.done is bool &&
+        isOptionalTimestamp(data, 'createdAt');
+    }
+
+    function isValidFlashcard(uid, data) {
+      return data.keys().hasOnly(['uid', 'subject', 'question', 'answer', 'createdAt']) &&
+        data.uid == uid &&
+        isStringWithMax(data.subject, 1, 100) &&
+        isStringWithMax(data.question, 1, 1000) &&
+        isStringWithMax(data.answer, 1, 2000) &&
+        isOptionalTimestamp(data, 'createdAt');
+    }
+
+    function isValidFolder(uid, data) {
+      return data.keys().hasOnly(['uid', 'name', 'nameLower', 'createdAt']) &&
+        data.uid == uid &&
+        isStringWithMax(data.name, 1, 100) &&
+        isStringWithMax(data.nameLower, 1, 100) &&
+        isOptionalTimestamp(data, 'createdAt');
+    }
+
+    function isValidLibraryItem(uid, data) {
+      return data.keys().hasOnly([
+          'uid',
+          'folderId',
+          'title',
+          'kind',
+          'content',
+          'url',
+          'storageType',
+          'localBlobId',
+          'mimeType',
+          'byteSize',
+          'createdAt'
+        ]) &&
+        data.uid == uid &&
+        isOptionalId(data, 'folderId') &&
+        isStringWithMax(data.title, 1, 300) &&
+        data.kind in ['image', 'note', 'video', 'music', 'link'] &&
+        ('content' in data) &&
+        isStringWithMax(data.content, 0, 90000) &&
+        ('url' in data) &&
+        isValidHttpsOrEmptyUrl(data.url, 2048) &&
+        ('storageType' in data) &&
+        data.storageType in ['text', 'link', 'local-cache'] &&
+        isOptionalId(data, 'localBlobId') &&
+        isOptionalString(data, 'mimeType', 120) &&
+        (!('byteSize' in data) ||
+          data.byteSize == null ||
+          (data.byteSize is int && data.byteSize >= 0 && data.byteSize <= 26214400)) &&
+        (
+          (data.storageType == 'text' &&
+            data.url == '' &&
+            (!('localBlobId' in data) || data.localBlobId == null)) ||
+          (data.storageType == 'link' &&
+            data.url.matches('(?i)^https://.+') &&
+            (!('localBlobId' in data) || data.localBlobId == null)) ||
+          (data.storageType == 'local-cache' &&
+            data.url == '' &&
+            ('localBlobId' in data) &&
+            isValidId(data.localBlobId) &&
+            ('byteSize' in data) &&
+            data.byteSize is int &&
+            data.byteSize >= 0 &&
+            data.byteSize <= 26214400)
+        ) &&
+        isOptionalTimestamp(data, 'createdAt');
+    }
+
+    // Default deny everything not explicitly allowed below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Owner-only user profile document (/users/{uid}).
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) &&
+        isValidUserProfile(uid, request.resource.data) &&
+        isOptionalServerTimestamp(request.resource.data, 'createdAt') &&
+        isOptionalServerTimestamp(request.resource.data, 'lastLoginAt') &&
+        hasServerUpdatedAt(request.resource.data);
+      allow update: if isOwner(uid) &&
+        isValidUserProfile(uid, request.resource.data) &&
+        preservesImmutableField('uid') &&
+        preservesOrServerSetsCreatedAt() &&
+        preservesOrServerSetsTimestamp('lastLoginAt') &&
+        hasServerUpdatedAt(request.resource.data);
+      allow delete: if false;
+
+      // Workspace settings single document (/users/{uid}/workspace/settings).
+      match /workspace/{docId} {
+        allow get: if isOwner(uid) && docId == 'settings';
+        allow list: if false;
+        allow create: if isOwner(uid) &&
+          docId == 'settings' &&
+          isValidWorkspaceSettings(uid, request.resource.data) &&
+          hasServerUpdatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          docId == 'settings' &&
+          isValidWorkspaceSettings(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          hasServerUpdatedAt(request.resource.data);
+        allow delete: if false;
+      }
+
+      // Chat topics (/users/{uid}/topics/{topicId}).
+      match /topics/{topicId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidTopic(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data) &&
+          hasServerUpdatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidTopic(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('createdAt') &&
+          hasServerUpdatedAt(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      // Chat messages (/users/{uid}/messages/{messageId}).
+      match /messages/{messageId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidMessage(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidMessage(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('topicId') &&
+          preservesImmutableField('createdAt');
+        allow delete: if isOwner(uid);
+      }
+
+      // Memories (/users/{uid}/memories/{memoryId}).
+      match /memories/{memoryId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidMemory(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidMemory(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('createdAt');
+        allow delete: if isOwner(uid);
+      }
+
+      // Reminders & alarms (/users/{uid}/reminders/{reminderId}).
+      match /reminders/{reminderId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidReminder(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidReminder(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('createdAt');
+        allow delete: if isOwner(uid);
+      }
+
+      // Planner tasks (/users/{uid}/plannerTasks/{taskId}).
+      match /plannerTasks/{taskId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidPlannerTask(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidPlannerTask(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('createdAt');
+        allow delete: if isOwner(uid);
+      }
+
+      // Study flashcards (/users/{uid}/flashcards/{cardId}).
+      match /flashcards/{cardId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidFlashcard(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidFlashcard(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('createdAt');
+        allow delete: if isOwner(uid);
+      }
+
+      // Library folders (/users/{uid}/folders/{folderId}).
+      match /folders/{folderId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidFolder(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidFolder(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('createdAt');
+        allow delete: if isOwner(uid);
+      }
+
+      // Library items (/users/{uid}/libraryItems/{itemId}) — text notes, HTTPS links, and local-cache metadata only.
+      match /libraryItems/{itemId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidLibraryItem(uid, request.resource.data) &&
+          hasServerCreatedAt(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidLibraryItem(uid, request.resource.data) &&
+          preservesImmutableField('uid') &&
+          preservesImmutableField('createdAt');
+        allow delete: if isOwner(uid);
+      }
+    }
+  }
+}
