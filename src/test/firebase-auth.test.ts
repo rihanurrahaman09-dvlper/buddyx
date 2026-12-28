@@ -7,6 +7,8 @@ import {
   markPendingWebGoogleRedirect,
   readPendingWebGoogleRedirect,
   resolveWebRedirectTargetPath,
+  signInWithGoogle,
+  signInWithGoogleWithTokens,
 } from "@/lib/firebase-auth";
 
 const TEST_PROJECT_ID = "buddyx-e63c9";
@@ -185,5 +187,35 @@ describe("verifyFirebaseIdToken", () => {
     expect(readPendingWebGoogleRedirect(Date.now() + 11 * 60 * 1000)).toBeNull();
     clearPendingWebGoogleRedirect();
     expect(readPendingWebGoogleRedirect()).toBeNull();
+  });
+
+  it("blocks popup Google sign-in inside Electron and never surfaces allow pop-ups message", async () => {
+    const win = window as unknown as { desktopBridge?: unknown };
+    const previousBridge = win.desktopBridge;
+    win.desktopBridge = { isDesktopApp: true };
+    try {
+      await expect(signInWithGoogle()).rejects.toMatchObject({
+        code: "auth/electron-popup-disallowed",
+      });
+      await expect(signInWithGoogleWithTokens()).rejects.toMatchObject({
+        code: "auth/electron-popup-disallowed",
+      });
+
+      const blockedMsg = getFriendlyFirebaseAuthError({ code: "auth/popup-blocked" });
+      expect(blockedMsg).not.toMatch(/allow pop-ups/i);
+      expect(blockedMsg).toMatch(/default browser/i);
+
+      const disallowedMsg = getFriendlyFirebaseAuthError({
+        code: "auth/electron-popup-disallowed",
+      });
+      expect(disallowedMsg).not.toMatch(/allow pop-ups/i);
+      expect(disallowedMsg).toMatch(/default browser/i);
+    } finally {
+      if (previousBridge === undefined) {
+        delete win.desktopBridge;
+      } else {
+        win.desktopBridge = previousBridge;
+      }
+    }
   });
 });

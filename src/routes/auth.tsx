@@ -9,6 +9,7 @@ import { CO_FOUNDER_NAME, PUBLIC_FOUNDER_LABEL } from "@/lib/founder";
 import {
   clearPendingWebGoogleRedirect,
   completeGoogleRedirectSignIn,
+  ensureCurrentFirebaseUserProfile,
   getFriendlyFirebaseAuthError,
   isEmbeddedFrame,
   markPendingWebGoogleRedirect,
@@ -18,6 +19,7 @@ import {
   signInWithEmail,
   signInWithGoogle,
   signInWithGoogleRedirect,
+  signInWithGoogleWithTokens,
   signOutFirebase,
   signUpWithEmail,
   waitForFirebaseAuth,
@@ -88,12 +90,18 @@ function AuthPage() {
   const [voiceChoice, setVoiceChoice] = useState<BotGender>("neutral");
   const [desktopWaiting, setDesktopWaiting] = useState<DesktopWaitingState | null>(null);
   const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoffState | null>(null);
+  const [desktopHandoffRecovery, setDesktopHandoffRecovery] = useState(false);
+  const [webRedirectRecovery, setWebRedirectRecovery] = useState<string | null>(null);
   const [desktopStatusError, setDesktopStatusError] = useState<string | null>(null);
   const navigate = useNavigate();
   const autoAuthStartedRef = useRef(false);
   const waitTimeoutRef = useRef<number | null>(null);
   const initialExtractedRef = useRef<ReturnType<typeof extractDesktopAuthCallback> | null>(null);
   const initialTargetsRef = useRef<ReturnType<typeof readStoredDesktopTargets> | null>(null);
+  const initialPendingWebRedirectRef = useRef<
+    ReturnType<typeof readPendingWebGoogleRedirect> | undefined
+  >(undefined);
+  const initialTargetNextRef = useRef<string | null>(null);
 
   function clearWaitTimer() {
     if (waitTimeoutRef.current !== null && typeof window !== "undefined") {
@@ -123,6 +131,53 @@ function AuthPage() {
     } catch {
       // ignore storage errors
     }
+  }
+
+  function finishDesktopExternalHandoff(result: {
+    user: { email: string | null };
+    idToken: string | null;
+    oauthAccessToken: string | null;
+  }): boolean {
+    const activeTargets = initialTargetsRef.current ?? readStoredDesktopTargets();
+    if (!activeTargets.callback && !activeTargets.redirect) {
+      return false;
+    }
+    if (!result.idToken && !result.oauthAccessToken) {
+      const missingCredMsg =
+        "Google sign-in did not return an OAuth credential for BuddyX Desktop. Please try again.";
+      setGoogleBusy(false);
+      setDesktopStatusError(missingCredMsg);
+      toast.error(missingCredMsg);
+      return true;
+    }
+    const extracted = initialExtractedRef.current;
+    const handoffUrls = buildDesktopHandoffUrls({
+      idToken: result.idToken,
+      oauthAccessToken: result.oauthAccessToken,
+      callbackTarget: activeTargets.callback,
+      redirectTarget: activeTargets.redirect,
+      state: activeTargets.state,
+      next: extracted?.next || initialTargetNextRef.current || "/chat",
+    });
+    clearStoredDesktopTargets();
+    stripAuthParamsFromCurrentUrl();
+    try {
+      window.sessionStorage.removeItem(
+        `${REDIRECT_STARTED_PREFIX}${activeTargets.state || "default"}`,
+      );
+    } catch {
+      // ignore storage errors
+    }
+    void signOutFirebase().catch(() => {});
+    setGoogleBusy(false);
+    setDesktopHandoffRecovery(false);
+    setDesktopHandoff({
+      deepLinkUrl: handoffUrls.deepLinkUrl,
+      localCallbackUrl: handoffUrls.localCallbackUrl,
+      email: result.user.email,
+    });
+    deliverDesktopAuthResult(handoffUrls);
+    return true;
   }
 
   useEffect(() => {
@@ -169,6 +224,17 @@ function AuthPage() {
         window.location.hash,
       );
     }
+    if (initialPendingWebRedirectRef.current === undefined) {
+      initialPendingWebRedirectRef.current = readPendingWebGoogleRedirect();
+    }
+    if (!initialTargetNextRef.current) {
+      initialTargetNextRef.current = resolveWebRedirectTargetPath(
+        window.location.search,
+        initialPendingWebRedirectRef.current,
+        "/chat",
+      );
+    }
+
     const storedTargets = initialTargetsRef.current;
     const extracted = initialExtractedRef.current;
     const isDesktopExternalHandoff =
@@ -181,13 +247,8 @@ function AuthPage() {
         storedTargets.redirect,
       );
     const forceAccountSelect = shouldForceAccountSelect(window.location.search);
-
-    const pendingWebRedirect = readPendingWebGoogleRedirect();
-    const targetNextPath = resolveWebRedirectTargetPath(
-      window.location.search,
-      pendingWebRedirect,
-      "/chat",
-    );
+    const pendingWebRedirect = initialPendingWebRedirectRef.current;
+    const targetNextPath = initialTargetNextRef.current;
 
     if (!isElectronApp && !isDesktopExternalHandoff && pendingWebRedirect) {
       setGoogleBusy(true);
@@ -222,6 +283,8 @@ function AuthPage() {
         const currentUser = await waitForFirebaseAuth();
         if (!active) return;
         if (currentUser) {
+          await ensureCurrentFirebaseUserProfile(currentUser).catch(() => {});
+          if (!active) return;
           void navigate({ to: targetNextPath as never, replace: true });
         }
         return;
@@ -246,43 +309,11 @@ function AuthPage() {
           clearPendingWebGoogleRedirect();
           const activeTargets = initialTargetsRef.current ?? readStoredDesktopTargets();
           if (activeTargets.callback || activeTargets.redirect) {
-            if (!redirectResult.idToken && !redirectResult.oauthAccessToken) {
-              const missingCredMsg =
-                "Google sign-in did not return an OAuth credential for BuddyX Desktop. Please try again.";
-              setGoogleBusy(false);
-              setDesktopStatusError(missingCredMsg);
-              toast.error(missingCredMsg);
-              return;
-            }
-            const handoffUrls = buildDesktopHandoffUrls({
-              idToken: redirectResult.idToken,
-              oauthAccessToken: redirectResult.oauthAccessToken,
-              callbackTarget: activeTargets.callback,
-              redirectTarget: activeTargets.redirect,
-              state: activeTargets.state,
-              next: extracted.next || "/chat",
-            });
-            clearStoredDesktopTargets();
-            stripAuthParamsFromCurrentUrl();
-            try {
-              window.sessionStorage.removeItem(
-                `${REDIRECT_STARTED_PREFIX}${activeTargets.state || "default"}`,
-              );
-            } catch {
-              // ignore storage errors
-            }
-            await signOutFirebase().catch(() => {});
-            if (!active) return;
-            setGoogleBusy(false);
-            setDesktopHandoff({
-              deepLinkUrl: handoffUrls.deepLinkUrl,
-              localCallbackUrl: handoffUrls.localCallbackUrl,
-              email: redirectResult.user.email,
-            });
-            deliverDesktopAuthResult(handoffUrls);
+            finishDesktopExternalHandoff(redirectResult);
             return;
           }
           setGoogleBusy(false);
+          setWebRedirectRecovery(null);
           toast.success("Signed in with Google");
           void navigate({ to: targetNextPath as never, replace: true });
           return;
@@ -329,6 +360,9 @@ function AuthPage() {
             setDesktopStatusError(friendly);
             toast.error(friendly);
           }
+        } else if (alreadyStartedInSession) {
+          setGoogleBusy(false);
+          setDesktopHandoffRecovery(true);
         }
         return;
       }
@@ -338,11 +372,15 @@ function AuthPage() {
       clearPendingWebGoogleRedirect();
       setGoogleBusy(false);
       if (currentUser) {
+        await ensureCurrentFirebaseUserProfile(currentUser).catch(() => {});
+        if (!active) return;
         void navigate({ to: targetNextPath as never, replace: true });
         return;
       }
       if (pendingWebRedirect) {
-        setDesktopStatusError("Google sign-in was cancelled before completing.");
+        setWebRedirectRecovery(
+          "Google redirect did not complete in this browser session because cross-site redirect storage was not preserved. Retry Continue with Google or complete sign-in in a Google window below.",
+        );
       }
     })();
 
@@ -355,9 +393,14 @@ function AuthPage() {
     e.preventDefault();
     setBusy(true);
     setDesktopStatusError(null);
-    const targetNextPath = resolveWebRedirectTargetPath(
-      typeof window !== "undefined" ? window.location.search : "",
-    );
+    setWebRedirectRecovery(null);
+    const targetNextPath =
+      initialTargetNextRef.current ||
+      resolveWebRedirectTargetPath(
+        typeof window !== "undefined" ? window.location.search : "",
+        readPendingWebGoogleRedirect(),
+        "/chat",
+      );
     try {
       if (mode === "reset") {
         await sendPasswordReset(email);
@@ -388,9 +431,17 @@ function AuthPage() {
 
   async function google() {
     setDesktopStatusError(null);
+    setWebRedirectRecovery(null);
     setGoogleBusy(true);
     const bridge = getDesktopBridge();
     const isElectronApp = isElectronDesktopEnvironment(bridge);
+    const targetNextPath =
+      initialTargetNextRef.current ||
+      resolveWebRedirectTargetPath(
+        typeof window !== "undefined" ? window.location.search : "",
+        readPendingWebGoogleRedirect(),
+        "/chat",
+      );
 
     if (isElectronApp) {
       if (desktopWaiting?.state) {
@@ -404,9 +455,9 @@ function AuthPage() {
         callbackUrl: DEFAULT_DESKTOP_CALLBACK,
         redirectUrl: DEFAULT_DESKTOP_REDIRECT,
         state: pending.state,
-        next: "/chat",
+        next: targetNextPath,
       });
-      const launched = launchExternalBrowserAuth(externalUrl, bridge);
+      const launched = await launchExternalBrowserAuth(externalUrl, bridge);
       setDesktopWaiting({
         state: pending.state,
         externalUrl,
@@ -443,8 +494,6 @@ function AuthPage() {
       return;
     }
 
-    const targetNextPath = resolveWebRedirectTargetPath(window.location.search);
-
     if (isEmbeddedFrame()) {
       try {
         await signInWithGoogle();
@@ -472,6 +521,40 @@ function AuthPage() {
       await signInWithGoogleRedirect();
     } catch (error) {
       clearPendingWebGoogleRedirect();
+      const friendly = getFriendlyFirebaseAuthError(error);
+      setDesktopStatusError(friendly);
+      toast.error(friendly);
+      setGoogleBusy(false);
+    }
+  }
+
+  async function completeWebWindowFallback() {
+    setDesktopStatusError(null);
+    setGoogleBusy(true);
+    const targetNextPath =
+      initialTargetNextRef.current ||
+      resolveWebRedirectTargetPath(window.location.search, readPendingWebGoogleRedirect(), "/chat");
+    try {
+      await signInWithGoogle();
+      clearPendingWebGoogleRedirect();
+      setWebRedirectRecovery(null);
+      void navigate({ to: targetNextPath as never, replace: true });
+    } catch (error) {
+      const friendly = getFriendlyFirebaseAuthError(error);
+      setDesktopStatusError(friendly);
+      toast.error(friendly);
+    } finally {
+      setGoogleBusy(false);
+    }
+  }
+
+  async function completeDesktopHandoffWindowFallback() {
+    setDesktopStatusError(null);
+    setGoogleBusy(true);
+    try {
+      const result = await signInWithGoogleWithTokens();
+      finishDesktopExternalHandoff(result);
+    } catch (error) {
       const friendly = getFriendlyFirebaseAuthError(error);
       setDesktopStatusError(friendly);
       toast.error(friendly);
@@ -523,6 +606,46 @@ function AuthPage() {
             </div>
           )}
 
+          {webRedirectRecovery && !desktopStatusError && (
+            <div
+              role="status"
+              className="mb-4 space-y-2.5 rounded-xl border border-border/80 bg-background/70 p-3 text-xs text-foreground"
+            >
+              <p className="text-muted-foreground">{webRedirectRecovery}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full"
+                disabled={busy || googleBusy}
+                onClick={() => void completeWebWindowFallback()}
+              >
+                Sign in with Google window
+              </Button>
+            </div>
+          )}
+
+          {desktopHandoffRecovery && !desktopHandoff && (
+            <div
+              role="status"
+              className="mb-4 space-y-2.5 rounded-xl border border-border/80 bg-background/70 p-3 text-xs text-foreground"
+            >
+              <p className="text-muted-foreground">
+                Your browser didn&apos;t finish returning the Google redirect token for BuddyX
+                Desktop. Complete sign-in below to send your session to BuddyX.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                className="w-full"
+                disabled={busy || googleBusy}
+                onClick={() => void completeDesktopHandoffWindowFallback()}
+              >
+                Complete sign-in for BuddyX Desktop
+              </Button>
+            </div>
+          )}
+
           {desktopHandoff ? (
             <div className="space-y-4 rounded-xl border border-border/70 bg-background/60 p-4 text-center text-sm">
               <div className="space-y-1">
@@ -568,9 +691,15 @@ function AuthPage() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => {
+                    onClick={async () => {
                       const bridge = getDesktopBridge();
-                      launchExternalBrowserAuth(desktopWaiting.externalUrl, bridge);
+                      const launched = await launchExternalBrowserAuth(
+                        desktopWaiting.externalUrl,
+                        bridge,
+                      );
+                      setDesktopWaiting((prev) =>
+                        prev ? { ...prev, launchedInSystemBrowser: launched } : prev,
+                      );
                       startWaitTimer(desktopWaiting.state);
                     }}
                   >

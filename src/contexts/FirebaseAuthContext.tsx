@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import { getFirebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
 import { ensureUserProfile } from "@/lib/firebase-profile";
@@ -16,10 +16,18 @@ const FirebaseAuthContext = createContext<FirebaseAuthContextValue>({
   error: null,
 });
 
-export function FirebaseAuthProvider({ children }: { children: ReactNode }) {
+export function FirebaseAuthProvider({
+  children,
+  onAuthUidChanged,
+}: {
+  children: ReactNode;
+  onAuthUidChanged?: (uid: string | null) => void;
+}) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const onAuthUidChangedRef = useRef(onAuthUidChanged);
+  onAuthUidChangedRef.current = onAuthUidChanged;
 
   useEffect(() => {
     if (typeof window === "undefined" || !isFirebaseConfigured) {
@@ -33,12 +41,20 @@ export function FirebaseAuthProvider({ children }: { children: ReactNode }) {
 
     const auth = getFirebaseAuth();
     const syncedUids = new Set<string>();
+    let lastUid: string | null | undefined = undefined;
     const unsubscribe = onAuthStateChanged(
       auth,
       (nextUser) => {
         setUser(nextUser);
         setAuthReady(true);
         setError(null);
+        const nextUid = nextUser?.uid ?? null;
+        if (lastUid === undefined) {
+          lastUid = nextUid;
+        } else if (nextUid !== lastUid) {
+          lastUid = nextUid;
+          onAuthUidChangedRef.current?.(nextUid);
+        }
         if (nextUser && !syncedUids.has(nextUser.uid)) {
           syncedUids.add(nextUser.uid);
           void ensureUserProfile(nextUser);

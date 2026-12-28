@@ -10,6 +10,7 @@ import {
   extractDesktopAuthCallback,
   isAllowedDesktopTarget,
   isElectronDesktopEnvironment,
+  launchExternalBrowserAuth,
   sanitizeInternalNextPath,
   shouldForceAccountSelect,
   stripAuthTokensFromSearch,
@@ -168,4 +169,37 @@ test("stripAuthTokensFromSearch cleans auth params while preserving unrelated pa
     "?foo=bar",
   );
   assert.equal(stripAuthTokensFromSearch("?access_token=a&refresh_token=b"), "");
+});
+
+test("launchExternalBrowserAuth awaits async Electron IPC results and handles failures cleanly", async () => {
+  assert.equal(
+    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+      openExternalAuth: async () => true,
+    }),
+    true,
+  );
+  assert.equal(
+    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+      openExternalAuth: async () => false,
+    }),
+    false,
+  );
+  assert.equal(
+    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+      openExternalAuth: async () => {
+        throw new Error("IPC error");
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+      openExternalUrl: async () => true,
+    }),
+    true,
+  );
+  assert.equal(
+    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", undefined),
+    false,
+  );
 });

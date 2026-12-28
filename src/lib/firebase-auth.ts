@@ -16,7 +16,7 @@ import {
 } from "firebase/auth";
 import { getFirebaseAuth, isFirebaseConfigured } from "./firebase";
 import { ensureUserProfile } from "./firebase-profile";
-import { sanitizeInternalNextPath } from "./desktop-auth";
+import { isElectronDesktopEnvironment, sanitizeInternalNextPath } from "./desktop-auth";
 import { sanitizeUserErrorMessage } from "./user-messages";
 
 let initialAuthPromise: Promise<User | null> | null = null;
@@ -141,12 +141,18 @@ export function getFriendlyFirebaseAuthError(error: unknown): string {
     case "auth/redirect-cancelled-by-user":
     case "auth/user-cancelled":
       return "Google sign-in was cancelled before completing.";
+    case "auth/electron-popup-disallowed":
+      return "Google sign-in opens in your default browser rather than an in-app popup. Please click Continue with Google.";
     case "auth/popup-blocked":
-      return "Please allow pop-ups in your browser to sign in with Google.";
+      return isElectronDesktopEnvironment()
+        ? "Google sign-in opens in your default browser rather than an in-app popup. Please click Continue with Google."
+        : "Please allow pop-ups in your browser to sign in with Google.";
     case "auth/cancelled-popup-request":
       return "Another sign-in popup is already open.";
     case "auth/redirect-operation-pending":
       return "A Google sign-in attempt is already in progress.";
+    case "auth/web-storage-unsupported":
+      return "Browser storage is disabled or blocked, so Google redirect sign-in cannot save your session.";
     case "auth/invalid-id-token":
     case "auth/user-token-expired":
     case "auth/credential-already-in-use":
@@ -159,6 +165,8 @@ export function getFriendlyFirebaseAuthError(error: unknown): string {
       return "This domain is not authorized for Firebase sign-in yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.";
     case "auth/network-request-failed":
       return "Network error while contacting Firebase. Check your connection and try again.";
+    case "auth/timeout":
+      return "Google sign-in timed out. Please try again.";
     case "auth/operation-not-allowed":
       return "This sign-in method is not enabled in Firebase Authentication.";
     default:
@@ -244,7 +252,16 @@ export async function signUpWithEmail(
   return { user: credential.user, verificationEmailSent };
 }
 
+function assertPopupAllowedOutsideElectron(): void {
+  if (isElectronDesktopEnvironment()) {
+    throw Object.assign(new Error("Popup sign-in is disabled in BuddyX Desktop."), {
+      code: "auth/electron-popup-disallowed",
+    });
+  }
+}
+
 export async function signInWithGoogle(): Promise<User> {
+  assertPopupAllowedOutsideElectron();
   const auth = getFirebaseAuth();
   const credential = await signInWithPopup(auth, createGoogleAuthProvider());
   await ensureUserProfile(credential.user);
@@ -252,6 +269,7 @@ export async function signInWithGoogle(): Promise<User> {
 }
 
 export async function signInWithGoogleWithTokens(): Promise<GoogleSignInWithTokensResult> {
+  assertPopupAllowedOutsideElectron();
   const auth = getFirebaseAuth();
   const credential = await signInWithPopup(auth, createGoogleAuthProvider());
   const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
@@ -260,6 +278,10 @@ export async function signInWithGoogleWithTokens(): Promise<GoogleSignInWithToke
 }
 
 let redirectResultPromise: Promise<GoogleSignInWithTokensResult | null> | null = null;
+
+export function resetGoogleRedirectResultCache(): void {
+  redirectResultPromise = null;
+}
 
 export async function signInWithGoogleRedirect(): Promise<never> {
   redirectResultPromise = null;
@@ -273,9 +295,11 @@ export async function completeGoogleRedirectSignIn(): Promise<GoogleSignInWithTo
     redirectResultPromise = (async () => {
       try {
         const auth = getFirebaseAuth();
+        if (typeof auth.authStateReady === "function") {
+          await auth.authStateReady();
+        }
         const credential = await getRedirectResult(auth);
         if (!credential) {
-          redirectResultPromise = null;
           return null;
         }
         const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
@@ -288,6 +312,10 @@ export async function completeGoogleRedirectSignIn(): Promise<GoogleSignInWithTo
     })();
   }
   return redirectResultPromise;
+}
+
+export async function ensureCurrentFirebaseUserProfile(user: User): Promise<void> {
+  await ensureUserProfile(user);
 }
 
 export async function signInWithGoogleCredential(tokens: {

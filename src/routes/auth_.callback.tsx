@@ -18,6 +18,7 @@ import {
 import {
   clearPendingWebGoogleRedirect,
   completeGoogleRedirectSignIn,
+  ensureCurrentFirebaseUserProfile,
   getFriendlyFirebaseAuthError,
   readPendingWebGoogleRedirect,
   resolveWebRedirectTargetPath,
@@ -41,6 +42,10 @@ function AuthCallbackPage() {
   } | null>(null);
   const initialExtractedRef = useRef<ReturnType<typeof extractDesktopAuthCallback> | null>(null);
   const initialTargetsRef = useRef<ReturnType<typeof readStoredDesktopTargets> | null>(null);
+  const initialPendingWebRedirectRef = useRef<
+    ReturnType<typeof readPendingWebGoogleRedirect> | undefined
+  >(undefined);
+  const initialTargetNextRef = useRef<string | null>(null);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -54,12 +59,19 @@ function AuthCallbackPage() {
     if (!initialTargetsRef.current) {
       initialTargetsRef.current = readStoredDesktopTargets();
     }
+    if (initialPendingWebRedirectRef.current === undefined) {
+      initialPendingWebRedirectRef.current = readPendingWebGoogleRedirect();
+    }
     const extracted = initialExtractedRef.current;
-    const targetNextPath = resolveWebRedirectTargetPath(
-      window.location.search,
-      readPendingWebGoogleRedirect(),
-      extracted.next || "/chat",
-    );
+    if (!initialTargetNextRef.current) {
+      initialTargetNextRef.current = resolveWebRedirectTargetPath(
+        window.location.search,
+        initialPendingWebRedirectRef.current,
+        extracted.next || "/chat",
+      );
+    }
+    const pendingWebRedirect = initialPendingWebRedirectRef.current;
+    const targetNextPath = initialTargetNextRef.current;
 
     let active = true;
     void (async () => {
@@ -108,7 +120,7 @@ function AuthCallbackPage() {
               callbackTarget: targets.callback,
               redirectTarget: targets.redirect,
               state: targets.state,
-              next: extracted.next || "/chat",
+              next: extracted.next || targetNextPath,
             });
             clearStoredDesktopTargets();
             stripAuthParamsFromCurrentUrl();
@@ -129,7 +141,15 @@ function AuthCallbackPage() {
         if (!active) return;
         clearPendingWebGoogleRedirect();
         if (user) {
+          await ensureCurrentFirebaseUserProfile(user).catch(() => {});
+          if (!active) return;
           void navigate({ to: targetNextPath as never, replace: true });
+          return;
+        }
+        if (pendingWebRedirect) {
+          setErrorMessage(
+            "Google redirect did not complete in this browser session. Return to sign in to retry or use a Google sign-in window.",
+          );
           return;
         }
         setErrorMessage("No active sign-in session was found. Please sign in again.");
@@ -180,6 +200,11 @@ function AuthCallbackPage() {
             <p className="mt-2 break-words text-sm text-muted-foreground">{errorMessage}</p>
             <Link
               to="/auth"
+              search={
+                initialTargetNextRef.current && initialTargetNextRef.current !== "/chat"
+                  ? ({ next: initialTargetNextRef.current } as never)
+                  : undefined
+              }
               className="mt-6 inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
             >
               Back to sign in

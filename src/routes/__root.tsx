@@ -18,11 +18,9 @@ import { CornerTalkingBuddy } from "@/components/CornerTalkingBuddy";
 import { QuickCaptureModal } from "@/components/QuickCaptureModal";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
-import { onAuthStateChanged } from "firebase/auth";
 import { FirebaseAuthProvider } from "@/contexts/FirebaseAuthContext";
 import { LiveVoiceProvider } from "@/contexts/LiveVoiceContext";
 import { VisionProvider } from "@/vision";
-import { getFirebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
 import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { applyThemeMood, readStoredThemeMood } from "@/lib/theme";
 import {
@@ -227,25 +225,7 @@ function RootComponent() {
       }
     }
 
-    if (!isFirebaseConfigured) {
-      return () => {
-        if (typeof unsubscribeBridge === "function") unsubscribeBridge();
-      };
-    }
-    let lastUid: string | null | undefined = undefined;
-    const unsubscribe = onAuthStateChanged(getFirebaseAuth(), (user) => {
-      const nextUid = user?.uid ?? null;
-      if (lastUid === undefined) {
-        lastUid = nextUid;
-        return;
-      }
-      if (nextUid === lastUid) return;
-      lastUid = nextUid;
-      void router.invalidate();
-      if (nextUid) void queryClient.invalidateQueries();
-    });
     return () => {
-      unsubscribe();
       if (typeof unsubscribeBridge === "function") unsubscribeBridge();
     };
   }, [router, queryClient]);
@@ -260,7 +240,12 @@ function RootComponent() {
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <FirebaseAuthProvider>
+        <FirebaseAuthProvider
+          onAuthUidChanged={(nextUid) => {
+            void router.invalidate();
+            if (nextUid) void queryClient.invalidateQueries();
+          }}
+        >
           <LiveVoiceProvider>
             <VisionProvider>
               {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}

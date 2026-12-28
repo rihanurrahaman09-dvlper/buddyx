@@ -9,8 +9,8 @@ export const DESKTOP_AUTH_WAIT_TIMEOUT_MS = 5 * 60 * 1000;
 
 export interface DesktopBridge {
   isDesktopApp?: boolean;
-  openExternalAuth?: (url?: string) => void;
-  openExternalUrl?: (url?: string) => void;
+  openExternalAuth?: (url?: string) => boolean | Promise<boolean> | void;
+  openExternalUrl?: (url?: string) => boolean | Promise<boolean> | void;
   onAuthCallback?: (cb: (url: string) => void) => (() => void) | void;
   showAlarmPopup?: (alarm: {
     id: string;
@@ -77,20 +77,37 @@ export function isElectronDesktopEnvironment(
   if (typeof bridge?.openExternalAuth === "function") return true;
   if (typeof bridge?.openExternalUrl === "function") return true;
   if (typeof bridge?.onAuthCallback === "function") return true;
+  if (
+    typeof window !== "undefined" &&
+    Boolean(
+      (window as unknown as { visionBridge?: { isElectronVision?: boolean } }).visionBridge
+        ?.isElectronVision,
+    )
+  ) {
+    return true;
+  }
   return /\bElectron\//i.test(userAgent);
 }
 
-export function launchExternalBrowserAuth(
+export async function launchExternalBrowserAuth(
   url: string,
   bridge: DesktopBridge | undefined = getDesktopBridge(),
-): boolean {
+): Promise<boolean> {
   if (typeof bridge?.openExternalAuth === "function") {
-    bridge.openExternalAuth(url);
-    return true;
+    try {
+      const result = await bridge.openExternalAuth(url);
+      return result !== false;
+    } catch {
+      return false;
+    }
   }
   if (typeof bridge?.openExternalUrl === "function") {
-    bridge.openExternalUrl(url);
-    return true;
+    try {
+      const result = await bridge.openExternalUrl(url);
+      return result !== false;
+    } catch {
+      return false;
+    }
   }
   return false;
 }

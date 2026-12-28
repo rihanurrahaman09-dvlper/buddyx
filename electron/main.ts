@@ -28,6 +28,9 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
+const DEFAULT_PACKAGED_APP_URL = "https://buddyxbrain.lovable.app";
+const DEFAULT_DEV_APP_URL = "http://localhost:3000";
+
 function resolveStartUrl(): string {
   const configured = process.env["BUDDYX_APP_URL"]?.trim();
   if (configured) {
@@ -40,11 +43,35 @@ function resolveStartUrl(): string {
       // fall through to default URL
     }
   }
-  return app.isPackaged ? "https://buddyx-e63c9.web.app" : "http://localhost:3000";
+  return app.isPackaged ? DEFAULT_PACKAGED_APP_URL : DEFAULT_DEV_APP_URL;
+}
+
+function resolveTrustedOrigins(startUrl: string): string[] {
+  const origins = new Set<string>([new URL(startUrl).origin]);
+  if (!app.isPackaged) {
+    origins.add("http://localhost:3000");
+    origins.add("http://127.0.0.1:3000");
+  }
+  const extra = process.env["BUDDYX_TRUSTED_ORIGINS"]?.trim();
+  if (extra) {
+    for (const candidate of extra.split(",")) {
+      const trimmed = candidate.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "https:" || (!app.isPackaged && parsed.protocol === "http:")) {
+          origins.add(parsed.origin);
+        }
+      } catch {
+        // ignore invalid origin entries
+      }
+    }
+  }
+  return Array.from(origins);
 }
 
 const appStartUrl = resolveStartUrl();
-const trustedOrigins = [new URL(appStartUrl).origin];
+const trustedOrigins = resolveTrustedOrigins(appStartUrl);
 
 let mainWindow: BrowserWindow | null = null;
 let authController: DesktopAuthHostController | null = null;

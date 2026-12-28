@@ -32,9 +32,9 @@ await Promise.all([
   esbuild.build({
     entryPoints: [path.resolve(rootDir, "electron/preload.ts")],
     bundle: true,
-    platform: "node",
+    platform: "browser",
     format: "cjs",
-    target: "node20",
+    target: "chrome124",
     outfile: path.resolve(rootDir, "dist-electron/preload.cjs"),
     external: ["electron"],
   }),
