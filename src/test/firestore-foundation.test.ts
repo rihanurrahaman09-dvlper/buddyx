@@ -214,6 +214,7 @@ describe("Stage 3A server-side Firestore REST client", () => {
       uid: "owner-uid",
       idToken: "verified-id-token",
       projectId: "buddyx-e63c9",
+      databaseId: "ai-studio-buddyxbrainstudi-7fc91fe5-b0dc-4b99-a44e-1ae10ab715d5",
       fetchImpl: fetchMock,
     });
 
@@ -225,7 +226,7 @@ describe("Stage 3A server-side Firestore REST client", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(String(url)).toContain(
-      "https://firestore.googleapis.com/v1/projects/buddyx-e63c9/databases/(default)/documents/users/owner-uid/memories/m1",
+      "https://firestore.googleapis.com/v1/projects/buddyx-e63c9/databases/ai-studio-buddyxbrainstudi-7fc91fe5-b0dc-4b99-a44e-1ae10ab715d5/documents/users/owner-uid/memories/m1",
     );
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer verified-id-token");
   });

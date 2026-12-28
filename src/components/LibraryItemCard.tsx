@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import { downloadText, readAloud } from "@/components/WorkspacePanels";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
 import { studyLibraryAction } from "@/lib/companion.functions";
+import { resolveLocalLibraryBlobUrl } from "@/lib/firestore-client";
 import { classifyLibraryItem, type LibraryCategory } from "@/lib/media-library";
 import { speakWithBuddyVoice } from "@/lib/voice-tts";
 import { safeMediaUrl } from "@/lib/workspace";
@@ -36,6 +37,10 @@ export type LibraryRow = {
   content: string;
   url: string;
   folder_id: string | null;
+  storage_type?: "text" | "link" | "local-cache";
+  local_blob_id?: string | null;
+  mime_type?: string | null;
+  byte_size?: number | null;
   created_at: string;
 };
 
@@ -111,7 +116,36 @@ export function LibraryItemCard({
   const runStudy = useServerFn(studyLibraryAction);
   const voiceCtx = useBuddyVoice();
   const itemKind = classifyLibraryItem(item);
-  const safe = safeMediaUrl(item.url);
+  const [localUrl, setLocalUrl] = useState<string>("");
+  const isLocalBlob = item.storage_type === "local-cache" && Boolean(item.local_blob_id);
+
+  useEffect(() => {
+    if (!isLocalBlob || !item.local_blob_id) {
+      setLocalUrl("");
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    void resolveLocalLibraryBlobUrl(item.local_blob_id)
+      .then((resolved) => {
+        if (!active) {
+          if (resolved) URL.revokeObjectURL(resolved);
+          return;
+        }
+        objectUrl = resolved;
+        setLocalUrl(resolved ?? "");
+      })
+      .catch(() => {
+        if (active) setLocalUrl("");
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [isLocalBlob, item.local_blob_id]);
+
+  const effectiveUrl = isLocalBlob ? localUrl : item.url;
+  const safe = isLocalBlob ? localUrl : safeMediaUrl(item.url);
 
   const [studyOpen, setStudyOpen] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -204,6 +238,14 @@ export function LibraryItemCard({
           <Trash2 className="size-4 text-destructive" />
         </Button>
       </div>
+
+      {isLocalBlob && (
+        <p className="rounded-lg border border-border/60 bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          {localUrl
+            ? "Stored locally on this device only (IndexedDB) — does not sync across devices."
+            : "Local file not found on this device (binary files stay in the browser where uploaded)."}
+        </p>
+      )}
 
       {itemKind === "image" ? (
         <div className="space-y-2.5">
@@ -339,11 +381,12 @@ export function LibraryItemCard({
             <Button
               size="sm"
               variant="outline"
+              disabled={!effectiveUrl}
               onClick={() =>
                 voiceCtx.setActiveMedia({
                   query: item.title,
                   media: itemKind === "audio" ? "music" : "video",
-                  url: item.url,
+                  url: effectiveUrl,
                 })
               }
             >
@@ -362,14 +405,16 @@ export function LibraryItemCard({
               </Button>
             )}
           </div>
-          <MediaPlayer
-            url={item.url}
-            title={item.title}
-            kind={itemKind === "audio" ? "music" : "video"}
-            large={large}
-            volume={voiceCtx.mediaVolume}
-            onVolumeChange={voiceCtx.setMediaVolume}
-          />
+          {effectiveUrl && (
+            <MediaPlayer
+              url={effectiveUrl}
+              title={item.title}
+              kind={itemKind === "audio" ? "music" : "video"}
+              large={large}
+              volume={voiceCtx.mediaVolume}
+              onVolumeChange={voiceCtx.setMediaVolume}
+            />
+          )}
         </div>
       )}
 

@@ -60,15 +60,15 @@ export function applyThemeMood(theme: ThemeMood) {
 export function resolveRobotAccent(color: RobotColor): string {
   switch (color) {
     case "cyan":
-      return "oklch(0.78 0.16 205)";
+      return "oklch(0.73 0.11 215)";
     case "emerald":
-      return "oklch(0.78 0.17 160)";
+      return "oklch(0.72 0.12 158)";
     case "amber":
-      return "oklch(0.80 0.16 65)";
+      return "oklch(0.77 0.12 72)";
     case "violet":
-      return "oklch(0.75 0.18 285)";
+      return "oklch(0.71 0.13 265)";
     case "rose":
-      return "oklch(0.74 0.18 10)";
+      return "oklch(0.72 0.12 10)";
     default:
       return "var(--avatar-light)";
   }
@@ -76,11 +76,11 @@ export function resolveRobotAccent(color: RobotColor): string {
 
 export const ROBOT_COLORS: Array<{ id: RobotColor; label: string; swatch: string }> = [
   { id: "auto", label: "Match Theme", swatch: "var(--primary)" },
-  { id: "cyan", label: "Electric Cyan", swatch: "oklch(0.78 0.16 205)" },
-  { id: "emerald", label: "Neon Mint", swatch: "oklch(0.78 0.17 160)" },
-  { id: "amber", label: "Warm Gold", swatch: "oklch(0.80 0.16 65)" },
-  { id: "violet", label: "Cyber Violet", swatch: "oklch(0.75 0.18 285)" },
-  { id: "rose", label: "Coral Rose", swatch: "oklch(0.74 0.18 10)" },
+  { id: "cyan", label: "Slate Sky", swatch: "oklch(0.73 0.11 215)" },
+  { id: "emerald", label: "Soft Sage", swatch: "oklch(0.72 0.12 158)" },
+  { id: "amber", label: "Warm Sand", swatch: "oklch(0.77 0.12 72)" },
+  { id: "violet", label: "Muted Iris", swatch: "oklch(0.71 0.13 265)" },
+  { id: "rose", label: "Dusty Rose", swatch: "oklch(0.72 0.12 10)" },
 ];
 
 export const ROBOT_STYLES: Array<{
@@ -100,51 +100,51 @@ export const THEME_MOODS: Array<{
   swatch: string;
 }> = [
   {
-    id: "night",
-    label: "Night Mode",
-    description: "True OLED midnight for zero eye strain",
-    swatch: "oklch(0.70 0.14 250)",
+    id: "dark",
+    label: "Studio Dark",
+    description: "Calm graphite dark with soft indigo accent",
+    swatch: "oklch(0.71 0.125 258)",
   },
   {
-    id: "dark",
-    label: "Emerald Dark",
-    description: "Balanced studio dark with emerald glow",
-    swatch: "oklch(0.78 0.17 160)",
+    id: "light",
+    label: "Paper Light",
+    description: "Clean daylight workspace with crisp ink contrast",
+    swatch: "oklch(0.49 0.145 258)",
+  },
+  {
+    id: "night",
+    label: "Midnight OLED",
+    description: "True low-glare black for late-night focus",
+    swatch: "oklch(0.70 0.11 250)",
   },
   {
     id: "deep",
-    label: "Deep Obsidian",
-    description: "Deep indigo focus atmosphere",
-    swatch: "oklch(0.72 0.19 265)",
+    label: "Deep Slate",
+    description: "Subtle indigo-slate quiet workspace",
+    swatch: "oklch(0.72 0.125 272)",
   },
   {
     id: "ocean",
-    label: "Deep Ocean",
-    description: "Cool cyan & abyssal slate tones",
-    swatch: "oklch(0.76 0.15 210)",
+    label: "Mist Ocean",
+    description: "Cool slate-blue horizon tones",
+    swatch: "oklch(0.73 0.105 215)",
   },
   {
     id: "forest",
-    label: "Calm Forest",
-    description: "Warm pine & sage dark canopy",
-    swatch: "oklch(0.74 0.15 142)",
+    label: "Quiet Pine",
+    description: "Restrained sage & deep charcoal canopy",
+    swatch: "oklch(0.71 0.105 150)",
   },
   {
     id: "sunset",
     label: "Warm Dusk",
-    description: "Cozy amber & plum evening mood",
-    swatch: "oklch(0.76 0.16 45)",
+    description: "Muted amber & charcoal evening warmth",
+    swatch: "oklch(0.75 0.115 58)",
   },
   {
     id: "rose",
-    label: "Rose Velvet",
-    description: "Soft dusk crimson & berry accents",
-    swatch: "oklch(0.73 0.17 355)",
-  },
-  {
-    id: "light",
-    label: "Light Mode",
-    description: "Crisp daylight minimalist workspace",
-    swatch: "oklch(0.55 0.16 160)",
+    label: "Soft Rose",
+    description: "Subtle dusty rose on dark charcoal",
+    swatch: "oklch(0.72 0.12 355)",
   },
 ];

@@ -8,7 +8,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { onAuthStateChanged } from "firebase/auth";
+import { getFirebaseAuth } from "@/lib/firebase";
+import { waitForFirebaseAuth } from "@/lib/firebase-auth";
 import type { FaceStorageAdapter, FaceStorageStatus } from "../adapters/FaceStorageAdapter";
 import { ElectronFaceStorageAdapter } from "../adapters/ElectronFaceStorageAdapter";
 import { selectDefaultStorageAdapter } from "../adapters/selectStorageAdapter";
@@ -440,9 +442,9 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
 
     const syncSession = async () => {
       try {
-        const { data } = await supabase.auth.getSession();
+        const user = await waitForFirebaseAuth();
         if (!active) return;
-        const uid = data.session?.user?.id ?? null;
+        const uid = user?.uid ?? null;
         userIdRef.current = uid;
         setUserId(uid);
         setAuthValid(Boolean(uid));
@@ -460,34 +462,38 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
     };
     void syncSession();
 
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      const uid = session?.user?.id ?? null;
-      if (uid) {
-        const changedUser = userIdRef.current && userIdRef.current !== uid;
-        if (changedUser) {
+    let unsubscribe: (() => void) | null = null;
+    try {
+      unsubscribe = onAuthStateChanged(getFirebaseAuth(), (user) => {
+        const uid = user?.uid ?? null;
+        if (uid) {
+          const changedUser = userIdRef.current && userIdRef.current !== uid;
+          if (changedUser) {
+            clearSessionState();
+          }
+          userIdRef.current = uid;
+          setUserId(uid);
+          setAuthValid(true);
+          void hydrateForUser(uid);
+          return;
+        }
+
+        // Only wipe volatile state/camera preference when a previously active session ends.
+        if (userIdRef.current !== null) {
+          userIdRef.current = null;
+          setUserId(null);
+          setAuthValid(false);
           clearSessionState();
         }
-        userIdRef.current = uid;
-        setUserId(uid);
-        setAuthValid(true);
-        void hydrateForUser(uid);
-        return;
-      }
-
-      // Only wipe volatile state/camera preference on explicit sign-out or when a previously
-      // active session ends — never on a transient INITIAL_SESSION(null) during hydration.
-      if (event === "SIGNED_OUT" || userIdRef.current !== null) {
-        userIdRef.current = null;
-        setUserId(null);
-        setAuthValid(false);
-        clearSessionState();
-      }
+        setStorageHydrated(true);
+      });
+    } catch {
       setStorageHydrated(true);
-    });
+    }
 
     return () => {
       active = false;
-      sub?.subscription?.unsubscribe();
+      unsubscribe?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storage]);

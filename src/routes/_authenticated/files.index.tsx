@@ -19,7 +19,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  ensureFolder,
+  fetchFolders,
+  fetchLibraryItems,
+  fetchWorkspaceSettings,
+  LOCAL_ONLY_STORAGE_NOTICE,
+  removeLibraryItemWithBlob,
+  saveLocalOrTextFileToLibrary,
+} from "@/lib/firestore-client";
 import {
   countLibraryCategories,
   filterLibraryByCategory,
@@ -27,7 +35,7 @@ import {
 } from "@/lib/media-library";
 import { deriveLinkTitle, resolveLinkEmbed } from "@/lib/media-state";
 import { saveLibraryItem } from "@/lib/workspace.functions";
-import { defaultSettings, safeMediaUrl, settingsSchema } from "@/lib/workspace";
+import { defaultSettings } from "@/lib/workspace";
 
 export const Route = createFileRoute("/_authenticated/files/")({
   head: () => ({ meta: [{ title: "Files & Media — BuddyX" }] }),
@@ -57,32 +65,17 @@ function FilesOverviewPage() {
 
   const workspace = useQuery({
     queryKey: ["workspace"],
-    queryFn: async () => {
-      const r = await supabase.from("workspace_settings").select("settings").maybeSingle();
-      if (r.error) throw r.error;
-      return settingsSchema.parse(r.data?.settings ?? defaultSettings);
-    },
+    queryFn: fetchWorkspaceSettings,
   });
 
   const folders = useQuery({
     queryKey: ["folders"],
-    queryFn: async () => {
-      const r = await supabase.from("folders").select("*").order("name");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: fetchFolders,
   });
 
   const items = useQuery({
     queryKey: ["library"],
-    queryFn: async () => {
-      const r = await supabase
-        .from("library_items")
-        .select("*")
-        .order("created_at", { ascending: false });
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchLibraryItems(),
   });
 
   const settings = workspace.data ?? defaultSettings;
@@ -94,110 +87,40 @@ function FilesOverviewPage() {
     e.preventDefault();
     const name = newFolder.trim();
     if (!name) return;
-    const r = await supabase
-      .from("folders")
-      .upsert({ name }, { onConflict: "name" })
-      .select("id")
-      .single();
-    if (r.error) {
+    try {
+      await ensureFolder(name);
+      setNewFolder("");
+      setTargetFolder(name);
+      void qc.invalidateQueries({ queryKey: ["folders"] });
+      toast.success(`Folder “${name}” ready`);
+    } catch {
       toast.error("Could not create folder.");
-      return;
     }
-    setNewFolder("");
-    setTargetFolder(name);
-    void qc.invalidateQueries({ queryKey: ["folders"] });
-    toast.success(`Folder “${name}” ready`);
   }
 
-  function handleUploadFile(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleUploadFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
 
     const folderName = targetFolder.trim() || "Uploads";
-    const isImage =
-      file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
-    const isAudio = file.type.startsWith("audio/");
-    const isVideo = file.type.startsWith("video/");
-    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-    const isText =
-      file.type.startsWith("text/") || /\.(txt|md|csv|json|ts|tsx|js|py|html)$/i.test(file.name);
-
-    if (file.size > 2_400_000) {
-      toast.error(
-        "Uploaded files saved in folders must be under 2.4 MB (or add media/PDF by HTTPS link).",
-      );
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        setBusy(true);
-        const raw = String(reader.result ?? "");
-        if (isText) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "note",
-              content: raw.slice(0, 90_000),
-              url: "",
-            },
-          });
-        } else if (isImage) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "image",
-              content: `Image file (${Math.round(file.size / 1024)} KB)`,
-              url: safeMediaUrl(raw),
-            },
-          });
-        } else if (isAudio || isVideo) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: isAudio ? "music" : "video",
-              content: "",
-              url: raw,
-            },
-          });
-        } else if (isPdf) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "note",
-              content: `PDF document (${Math.round(file.size / 1024)} KB)`,
-              url: safeMediaUrl(raw),
-            },
-          });
-        } else {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "note",
-              content: `Uploaded file (${file.type || "binary"}, ${Math.round(file.size / 1024)} KB)`,
-              url: safeMediaUrl(raw),
-            },
-          });
-        }
-        await qc.invalidateQueries({ queryKey: ["library"] });
-        await qc.invalidateQueries({ queryKey: ["folders"] });
+    setBusy(true);
+    try {
+      const result = await saveLocalOrTextFileToLibrary(file, folderName);
+      await qc.invalidateQueries({ queryKey: ["library"] });
+      await qc.invalidateQueries({ queryKey: ["folders"] });
+      if (result.localOnly) {
+        toast.success(
+          `Saved ${file.name} locally on this device only (does not sync across devices).`,
+        );
+      } else {
         toast.success(`Uploaded ${file.name} to ${folderName}`);
-      } catch {
-        toast.error("Could not upload file to library.");
-      } finally {
-        setBusy(false);
       }
-    };
-
-    if (isText) reader.readAsText(file);
-    else reader.readAsDataURL(file);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not upload file to library.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -210,6 +133,10 @@ function FilesOverviewPage() {
               Images, Audio, Video, PDF documents, Notes &amp; Links neatly separated by category
               and folder.
             </p>
+            <p className="mt-1 text-xs text-muted-foreground/80">
+              Text notes &amp; HTTPS links sync via Firestore. Uploaded binary files:{" "}
+              {LOCAL_ONLY_STORAGE_NOTICE}
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -217,7 +144,7 @@ function FilesOverviewPage() {
               type="file"
               accept="image/*,audio/*,video/*,application/pdf,.pdf,text/*,.md,.txt,.csv,.json"
               className="hidden"
-              onChange={handleUploadFile}
+              onChange={(e) => void handleUploadFile(e)}
               aria-label="Upload file into folder"
             />
             <Button variant="outline" disabled={busy} onClick={() => fileInputRef.current?.click()}>
@@ -539,9 +466,12 @@ function FilesOverviewPage() {
                 item={i}
                 large={settings.playerSize === "large"}
                 onDelete={async (id) => {
-                  const r = await supabase.from("library_items").delete().eq("id", id);
-                  if (r.error) toast.error("Could not delete item.");
-                  else void qc.invalidateQueries({ queryKey: ["library"] });
+                  try {
+                    await removeLibraryItemWithBlob(id, i.local_blob_id);
+                    void qc.invalidateQueries({ queryKey: ["library"] });
+                  } catch {
+                    toast.error("Could not delete item.");
+                  }
                 }}
               />
             ))}

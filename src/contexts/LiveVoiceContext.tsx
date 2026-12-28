@@ -12,7 +12,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { getCurrentFirebaseIdToken, waitForFirebaseAuth } from "@/lib/firebase-auth";
+import {
+  addPlannerTask,
+  createMemory,
+  fetchWorkspaceSettings,
+  patchReminder,
+  removeReminder,
+} from "@/lib/firestore-client";
 import { useLiveVoice, type LiveEvent } from "@/hooks/use-live-voice";
 import { useWakeWord } from "@/hooks/use-wake-word";
 import { computeFollowUpDueMs, computeSnoozeDueIso } from "@/lib/alarm-commands";
@@ -832,15 +839,11 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
             },
           });
         }
-        const { data: userRes } = await supabase.auth.getUser();
-        if (userRes.user) {
-          await supabase.from("memories").insert({
-            content: formatTaggedMemory(
-              "CHAT_LEARNED",
-              formatLikedMediaMemory(target.query, target.media),
-            ),
-            user_id: userRes.user.id,
-          });
+        const user = await waitForFirebaseAuth();
+        if (user) {
+          await createMemory(
+            formatTaggedMemory("CHAT_LEARNED", formatLikedMediaMemory(target.query, target.media)),
+          );
         }
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["library"] }),
@@ -1107,8 +1110,7 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
       writeStoredFollowUps(filtered);
 
       try {
-        const wsRow = await supabase.from("workspace_settings").select("settings").maybeSingle();
-        const parsedWs = settingsSchema.parse(wsRow.data?.settings ?? defaultSettings);
+        const parsedWs = await fetchWorkspaceSettings();
         const key = normalizeTaskKey(current.title);
         if (key) {
           const nextCount = (parsedWs.taskSnoozeCounts[key] ?? 0) + 1;
@@ -1126,11 +1128,9 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
       }
 
       if (!current.id.startsWith("offline-")) {
-        const { error } = await supabase
-          .from("reminders")
-          .update({ due_at: nextDue, done: false })
-          .eq("id", current.id);
-        if (error) {
+        try {
+          await patchReminder(current.id, { due_at: nextDue, done: false });
+        } catch {
           toast.error("Could not reschedule alarm.");
           return;
         }
@@ -1185,10 +1185,7 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
     const dueAtMs = computeFollowUpDueMs(60);
     writeStoredFollowUps([...existing, { id: current.id, title: current.title, dueAtMs }]);
     if (!current.id.startsWith("offline-")) {
-      await supabase
-        .from("reminders")
-        .update({ due_at: computeSnoozeDueIso(65), done: false })
-        .eq("id", current.id);
+      await patchReminder(current.id, { due_at: computeSnoozeDueIso(65), done: false });
       await queryClient.invalidateQueries({ queryKey: ["reminders"] });
     }
     toast.success(`Started "${current.title}" — I'll check in after 1 hour.`);
@@ -1213,8 +1210,9 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
     broadcastAlarmSync({ type: "ALARM_HIDE" });
     writeStoredFollowUps(readStoredFollowUps().filter((entry) => entry.id !== current.id));
     if (!current.id.startsWith("offline-")) {
-      const { error } = await supabase.from("reminders").delete().eq("id", current.id);
-      if (error) {
+      try {
+        await removeReminder(current.id);
+      } catch {
         toast.error("Could not delete completed alarm.");
         return;
       }
@@ -2152,9 +2150,9 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
       const queued = readOfflineTaskQueue();
       if (queued.length > 0) {
         try {
-          await supabase
-            .from("planner_tasks")
-            .insert(queued.map((t) => ({ title: t.title, day: t.day })));
+          for (const t of queued) {
+            await addPlannerTask({ title: t.title, day: t.day });
+          }
           clearOfflineTaskQueue();
           void queryClient.invalidateQueries({ queryKey: ["planner"] });
           toast.success(`Synced ${queued.length} offline captured task(s) to Planner.`);
@@ -2525,10 +2523,12 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
     onEvent,
     captureFreshVideoFrame: captureFreshLiveFrame,
     startData: async () => {
-      const { data } = await supabase.auth.getSession();
-      if (!data.session) throw new Error("Please sign in again.");
+      const user = await waitForFirebaseAuth();
+      if (!user) throw new Error("Please sign in again.");
+      const token = await getCurrentFirebaseIdToken();
+      if (!token) throw new Error("Please sign in again.");
       return {
-        token: data.session.access_token,
+        token,
         tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
       };
     },

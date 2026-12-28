@@ -281,7 +281,7 @@ describe("BuddyX AI, Wake Mode & Top Bar upgrades", () => {
     expect(routeSrc).not.toContain('aria-label="Close welcome voice"');
     expect(routeSrc).not.toContain("getStartupWelcome");
     expect(routeSrc).not.toContain("welcomeVoiceBar");
-    expect(routeSrc).toContain("getSession()");
+    expect(routeSrc).toContain("waitForFirebaseAuth()");
     expect(liveVoiceSrc).toContain('return raw !== "false"');
     expect(liveVoiceSrc).toContain("readStoredWakeConsent()");
     expect(liveVoiceSrc).toContain("const VOICE_IDLE_TO_WAKE_MS = 30_000;");

@@ -18,7 +18,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  addReminder as createReminderDoc,
+  fetchActiveReminders,
+  fetchPlannerTasksByDay,
+  patchReminder,
+  removeReminder,
+} from "@/lib/firestore-client";
 
 export const Route = createFileRoute("/_authenticated/calendar")({
   head: () => ({ meta: [{ title: "Calendar & Alarms — BuddyX" }] }),
@@ -36,25 +42,13 @@ function CalendarPage() {
 
   const reminders = useQuery({
     queryKey: ["reminders"],
-    queryFn: async () => {
-      const r = await supabase.from("reminders").select("*").eq("done", false).order("due_at");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: fetchActiveReminders,
   });
 
   const selectedDayStr = format(selectedDay, "yyyy-MM-dd");
   const dayTasks = useQuery({
     queryKey: ["planner", selectedDayStr],
-    queryFn: async () => {
-      const r = await supabase
-        .from("planner_tasks")
-        .select("*")
-        .eq("day", selectedDayStr)
-        .order("created_at");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchPlannerTasksByDay(selectedDayStr),
   });
 
   const days = useMemo(() => {
@@ -71,26 +65,26 @@ function CalendarPage() {
       return;
     }
     setSaving(true);
-    const r = await supabase
-      .from("reminders")
-      .insert({ title: title.trim(), due_at: date.toISOString(), recurrence });
-    setSaving(false);
-    if (r.error) {
+    try {
+      await createReminderDoc({ title: title.trim(), due_at: date.toISOString(), recurrence });
+      setTitle("");
+      setDue("");
+      void qc.invalidateQueries({ queryKey: ["reminders"] });
+      toast.success("Alarm set!");
+    } catch {
       toast.error("Could not save alarm.");
-      return;
+    } finally {
+      setSaving(false);
     }
-    setTitle("");
-    setDue("");
-    void qc.invalidateQueries({ queryKey: ["reminders"] });
-    toast.success("Alarm set!");
   }
 
   async function deleteReminder(id: string) {
-    const r = await supabase.from("reminders").delete().eq("id", id);
-    if (r.error) toast.error("Could not delete alarm.");
-    else {
+    try {
+      await removeReminder(id);
       void qc.invalidateQueries({ queryKey: ["reminders"] });
       toast.success("Alarm removed.");
+    } catch {
+      toast.error("Could not delete alarm.");
     }
   }
 
@@ -306,8 +300,12 @@ function CalendarPage() {
                       className="size-7"
                       aria-label={`Mark ${r.title} done`}
                       onClick={async () => {
-                        await supabase.from("reminders").update({ done: true }).eq("id", r.id);
-                        void qc.invalidateQueries({ queryKey: ["reminders"] });
+                        try {
+                          await patchReminder(r.id, { done: true });
+                          void qc.invalidateQueries({ queryKey: ["reminders"] });
+                        } catch {
+                          toast.error("Could not complete alarm.");
+                        }
                       }}
                     >
                       <Check className="size-3.5 text-primary" />

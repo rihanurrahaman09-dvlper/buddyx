@@ -8,14 +8,22 @@ import { LibraryCategoryTabs, LibraryItemCard } from "@/components/LibraryItemCa
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  fetchFolder,
+  fetchLibraryItems,
+  fetchWorkspaceSettings,
+  LOCAL_ONLY_STORAGE_NOTICE,
+  removeFolderWithBlobs,
+  removeLibraryItemWithBlob,
+  saveLocalOrTextFileToLibrary,
+} from "@/lib/firestore-client";
 import {
   countLibraryCategories,
   filterLibraryByCategory,
   type LibraryCategory,
 } from "@/lib/media-library";
 import { saveLibraryItem } from "@/lib/workspace.functions";
-import { defaultSettings, safeMediaUrl, settingsSchema } from "@/lib/workspace";
+import { defaultSettings } from "@/lib/workspace";
 
 export const Route = createFileRoute("/_authenticated/files/$folderId")({
   head: () => ({ meta: [{ title: "Folder — BuddyX" }] }),
@@ -40,33 +48,17 @@ function FolderDetailPage() {
 
   const workspace = useQuery({
     queryKey: ["workspace"],
-    queryFn: async () => {
-      const r = await supabase.from("workspace_settings").select("settings").maybeSingle();
-      if (r.error) throw r.error;
-      return settingsSchema.parse(r.data?.settings ?? defaultSettings);
-    },
+    queryFn: fetchWorkspaceSettings,
   });
 
   const folder = useQuery({
     queryKey: ["folder", folderId],
-    queryFn: async () => {
-      const r = await supabase.from("folders").select("*").eq("id", folderId).maybeSingle();
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchFolder(folderId),
   });
 
   const items = useQuery({
     queryKey: ["library", folderId],
-    queryFn: async () => {
-      const r = await supabase
-        .from("library_items")
-        .select("*")
-        .eq("folder_id", folderId)
-        .order("created_at", { ascending: false });
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchLibraryItems(folderId),
   });
 
   const settings = workspace.data ?? defaultSettings;
@@ -75,101 +67,39 @@ function FolderDetailPage() {
   const counts = countLibraryCategories(allItems);
   const visibleItems = filterLibraryByCategory(allItems, category, search);
 
-  function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    if (file.size > 2_400_000) {
-      toast.error("Please choose a file under 2.4 MB.");
-      return;
-    }
-    const isImage =
-      file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
-    const isAudio = file.type.startsWith("audio/");
-    const isVideo = file.type.startsWith("video/");
-    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-    const isText =
-      file.type.startsWith("text/") || /\.(txt|md|csv|json|ts|tsx|js|py|html)$/i.test(file.name);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        setBusy(true);
-        const raw = String(reader.result ?? "");
-        if (isText) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "note",
-              content: raw.slice(0, 90_000),
-              url: "",
-            },
-          });
-        } else if (isImage) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "image",
-              content: `Image file (${Math.round(file.size / 1024)} KB)`,
-              url: safeMediaUrl(raw),
-            },
-          });
-        } else if (isAudio || isVideo) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: isAudio ? "music" : "video",
-              content: "",
-              url: raw,
-            },
-          });
-        } else if (isPdf) {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "note",
-              content: `PDF document (${Math.round(file.size / 1024)} KB)`,
-              url: safeMediaUrl(raw),
-            },
-          });
-        } else {
-          await save({
-            data: {
-              title: file.name,
-              folder: folderName,
-              kind: "note",
-              content: `Uploaded file (${file.type || "binary"})`,
-              url: safeMediaUrl(raw),
-            },
-          });
-        }
-        await qc.invalidateQueries({ queryKey: ["library"] });
-        await qc.invalidateQueries({ queryKey: ["folders"] });
+    setBusy(true);
+    try {
+      const result = await saveLocalOrTextFileToLibrary(file, folderName);
+      await qc.invalidateQueries({ queryKey: ["library"] });
+      await qc.invalidateQueries({ queryKey: ["folders"] });
+      if (result.localOnly) {
+        toast.success(
+          `Saved ${file.name} locally on this device only (does not sync across devices).`,
+        );
+      } else {
         toast.success(`Uploaded ${file.name}`);
-      } catch {
-        toast.error("Upload failed.");
-      } finally {
-        setBusy(false);
       }
-    };
-    if (isText) reader.readAsText(file);
-    else reader.readAsDataURL(file);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Upload failed.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function deleteCurrentFolder() {
-    await supabase.from("library_items").delete().eq("folder_id", folderId);
-    const r = await supabase.from("folders").delete().eq("id", folderId);
-    if (r.error) {
+    try {
+      await removeFolderWithBlobs(folderId);
+      await qc.invalidateQueries({ queryKey: ["folders"] });
+      await qc.invalidateQueries({ queryKey: ["library"] });
+      toast.success("Folder deleted.");
+      void navigate({ to: "/files" });
+    } catch {
       toast.error("Could not delete folder.");
-      return;
     }
-    await qc.invalidateQueries({ queryKey: ["folders"] });
-    await qc.invalidateQueries({ queryKey: ["library"] });
-    toast.success("Folder deleted.");
-    void navigate({ to: "/files" });
   }
 
   return (
@@ -186,6 +116,10 @@ function FolderDetailPage() {
             <h1 className="flex items-center gap-2 font-display text-2xl font-semibold">
               <FolderOpen className="size-6 text-primary" /> {folderName}
             </h1>
+            <p className="text-xs text-muted-foreground/80">
+              Text notes &amp; HTTPS links sync via Firestore. Uploaded binary files:{" "}
+              {LOCAL_ONLY_STORAGE_NOTICE}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -194,7 +128,7 @@ function FolderDetailPage() {
               type="file"
               accept="image/*,audio/*,video/*,application/pdf,.pdf,text/*,.md,.txt,.csv,.json"
               className="hidden"
-              onChange={handleUpload}
+              onChange={(e) => void handleUpload(e)}
               aria-label="Upload file to this folder"
             />
             <Button variant="outline" disabled={busy} onClick={() => fileInputRef.current?.click()}>
@@ -321,8 +255,12 @@ function FolderDetailPage() {
               item={i}
               large={settings.playerSize === "large"}
               onDelete={async (id) => {
-                await supabase.from("library_items").delete().eq("id", id);
-                void qc.invalidateQueries({ queryKey: ["library"] });
+                try {
+                  await removeLibraryItemWithBlob(id, i.local_blob_id);
+                  void qc.invalidateQueries({ queryKey: ["library"] });
+                } catch {
+                  toast.error("Could not delete item.");
+                }
               }}
             />
           ))}

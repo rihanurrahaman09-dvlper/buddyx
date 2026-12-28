@@ -1,14 +1,20 @@
 {
   "id": "/",
-  "name": "BuddyX Personal AI Companion",
+  "name": "BuddyX",
   "short_name": "BuddyX",
-  "description": "Voice-first AI study companion, planner, flashcards, alarms, and media workspace with offline support.",
+  "description": "Minimal voice-first personal AI companion for conversations, planning, alarms, flashcards, and notes.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "theme_color": "#0d131a",
-  "background_color": "#0d131a",
+  "theme_color": "#14151a",
+  "background_color": "#14151a",
   "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "/buddyx-icon-192.png",
       "sizes": "192x192",

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
-import { supabase } from "@/integrations/supabase/client";
+import { fetchWorkspaceSettings } from "@/lib/firestore-client";
 import { getCurrentFirebaseUser, waitForFirebaseAuth } from "@/lib/firebase-auth";
 import { getUserProfile, updateUserProfile } from "@/lib/firebase-profile";
 import { getAnimeCharacter, ANIME_CHARACTERS } from "@/lib/anime-characters";
@@ -25,7 +25,6 @@ import { normalizeWakePhrase } from "@/lib/wake-word";
 import { changeWorkspace } from "@/lib/workspace.functions";
 import {
   defaultSettings,
-  settingsSchema,
   type AvatarKind,
   type BotGender,
   type WorkspaceSettings,
@@ -52,11 +51,7 @@ function SettingsPage() {
 
   const workspace = useQuery({
     queryKey: ["workspace"],
-    queryFn: async () => {
-      const r = await supabase.from("workspace_settings").select("settings").maybeSingle();
-      if (r.error) throw r.error;
-      return settingsSchema.parse(r.data?.settings ?? defaultSettings);
-    },
+    queryFn: fetchWorkspaceSettings,
   });
 
   const settings = workspace.data ?? defaultSettings;
@@ -162,8 +157,12 @@ function SettingsPage() {
       await qc.invalidateQueries({ queryKey: ["workspace"] });
       toast.success("Preferences updated");
     } catch {
+      if (patch.theme) {
+        toast.info("Theme applied on this device. Could not sync to Firestore.");
+        return;
+      }
       qc.setQueryData(["workspace"], prev);
-      toast.error("Could not update preferences.");
+      toast.error("Could not save preferences to Firestore.");
     }
   }
 

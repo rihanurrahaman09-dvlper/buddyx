@@ -5,11 +5,16 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  fetchFlashcards,
+  fetchRecentMessages,
+  fetchRecentPlannerTasks,
+  fetchWorkspaceSettings,
+} from "@/lib/firestore-client";
 import { generateDailyRecap } from "@/lib/companion.functions";
 import { buildRecapDigest } from "@/lib/routines";
 import { speakWithBuddyVoice } from "@/lib/voice-tts";
-import { defaultSettings, settingsSchema } from "@/lib/workspace";
+import { defaultSettings } from "@/lib/workspace";
 
 export function DailyRecapCard({
   compact = false,
@@ -29,47 +34,22 @@ export function DailyRecapCard({
 
   const workspace = useQuery({
     queryKey: ["workspace"],
-    queryFn: async () => {
-      const r = await supabase.from("workspace_settings").select("settings").maybeSingle();
-      if (r.error) throw r.error;
-      return settingsSchema.parse(r.data?.settings ?? defaultSettings);
-    },
+    queryFn: fetchWorkspaceSettings,
   });
 
   const tasks = useQuery({
     queryKey: ["planner-overview"],
-    queryFn: async () => {
-      const r = await supabase
-        .from("planner_tasks")
-        .select("id,title,day,done,created_at")
-        .order("created_at", { ascending: false })
-        .limit(40);
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchRecentPlannerTasks(40),
   });
 
   const messages = useQuery({
     queryKey: ["recap-messages"],
-    queryFn: async () => {
-      const r = await supabase
-        .from("messages")
-        .select("id,role,content,created_at")
-        .gte("created_at", sinceIso)
-        .order("created_at", { ascending: false })
-        .limit(35);
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchRecentMessages({ sinceIso, maxItems: 35 }),
   });
 
   const flashcards = useQuery({
     queryKey: ["flashcards"],
-    queryFn: async () => {
-      const r = await supabase.from("flashcards").select("id").limit(60);
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchFlashcards(60),
   });
 
   const settings = workspace.data ?? defaultSettings;

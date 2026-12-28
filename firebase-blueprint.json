@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Owner-isolated user profile document synced with Firebase Authentication identity.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "email": { "type": "string", "format": "email", "maxLength": 320 },
+        "name": { "type": "string", "maxLength": 120 },
+        "nickname": { "type": "string", "maxLength": 80 },
+        "photoURL": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "providers": { "type": "array", "description": "Sign-in provider identifiers (max 10)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "WorkspaceSettingsDoc": {
+      "title": "WorkspaceSettingsDoc",
+      "description": "Per-user workspace preferences, voice/avatar settings, calibration, streaks, and version history.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "settings": { "type": "object" },
+        "versions": { "type": "array", "description": "Undo snapshots (max 10)." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "settings", "updatedAt"]
+    },
+    "Topic": {
+      "title": "Topic",
+      "description": "Conversation thread metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual chat message linked to a conversation topic.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "topicId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 40000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "topicId", "role", "content", "createdAt"]
+    },
+    "Memory": {
+      "title": "Memory",
+      "description": "Tagged persistent memory learned or pinned by the user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "tag": {
+          "type": "string",
+          "enum": ["PERMANENT", "ADVICE", "CHAT_LEARNED", "UNIVERSAL", "GENERAL"]
+        },
+        "contentLower": { "type": "string", "maxLength": 8000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "content", "createdAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Scheduled alarm or reminder with recurrence support.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "dueAt": { "type": "string", "format": "date-time" },
+        "done": { "type": "boolean" },
+        "recurrence": { "type": "string", "enum": ["once", "daily", "weekly"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "dueAt", "done", "recurrence", "createdAt"]
+    },
+    "PlannerTask": {
+      "title": "PlannerTask",
+      "description": "Daily planner task bound to a YYYY-MM-DD calendar date.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "done": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "day", "done", "createdAt"]
+    },
+    "Flashcard": {
+      "title": "Flashcard",
+      "description": "Study flashcard grouped by subject.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "answer": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "subject", "question", "answer", "createdAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Named library folder with deterministic normalized ID for per-user uniqueness.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nameLower": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "nameLower", "createdAt"]
+    },
+    "LibraryItem": {
+      "title": "LibraryItem",
+      "description": "Saved text note, HTTPS link, or IndexedDB local-binary metadata item.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "folderId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "kind": { "type": "string", "enum": ["image", "note", "video", "music", "link"] },
+        "content": { "type": "string", "maxLength": 90000 },
+        "url": { "type": "string", "maxLength": 2048 },
+        "storageType": { "type": "string", "enum": ["text", "link", "local-cache"] },
+        "localBlobId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "byteSize": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "kind", "content", "url", "storageType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{uid}/workspace/settings": {
+      "schema": { "$ref": "#/entities/WorkspaceSettingsDoc" },
+      "description": "Single workspace settings document per user with undo version stack."
+    },
+    "/users/{uid}/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/Topic" },
+      "description": "User chat conversation topics."
+    },
+    "/users/{uid}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Chat messages belonging to user topics."
+    },
+    "/users/{uid}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/Memory" },
+      "description": "Persistent user memories."
+    },
+    "/users/{uid}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "Alarms and reminders."
+    },
+    "/users/{uid}/plannerTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/PlannerTask" },
+      "description": "Daily planner tasks."
+    },
+    "/users/{uid}/flashcards/{cardId}": {
+      "schema": { "$ref": "#/entities/Flashcard" },
+      "description": "Study flashcards."
+    },
+    "/users/{uid}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Library folders."
+    },
+    "/users/{uid}/libraryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/LibraryItem" },
+      "description": "Library items (text notes, HTTPS links, and local-cache metadata)."
+    }
+  }
+}

@@ -1,5 +1,6 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Database } from "@/integrations/supabase/types";
+import { verifyFirebaseIdToken } from "./firebase-auth.server";
+import { createFirestoreCompatClient, type FirestoreCompatClient } from "./firestore-repo.server";
+import { createFirestoreServerClient } from "./firestore.server";
 import { getUniversalRules } from "./universal-knowledge.server";
 import {
   parseTaggedMemory,
@@ -11,7 +12,7 @@ import {
 
 export type VoiceSessionAuth = {
   contextJson: string;
-  db: SupabaseClient<Database>;
+  db: FirestoreCompatClient;
   userId: string;
   userEmail: string;
   botGender: BotGender;
@@ -20,41 +21,18 @@ export type VoiceSessionAuth = {
 };
 
 export async function authorizeVoiceSession(token: string): Promise<VoiceSessionAuth> {
-  const rawUrl =
-    process.env["SUPABASE_URL"] ||
-    process.env["VITE_SUPABASE_URL"] ||
-    import.meta.env?.["VITE_SUPABASE_URL"];
-  const rawKey =
-    process.env["SUPABASE_PUBLISHABLE_KEY"] ||
-    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
-    import.meta.env?.["VITE_SUPABASE_PUBLISHABLE_KEY"];
-  const url =
-    rawUrl && !rawUrl.includes("lovable.cloud")
-      ? rawUrl
-      : "https://vgewvsifmenzgjklilib.supabase.co";
-  const key =
-    rawUrl && !rawUrl.includes("lovable.cloud") && rawKey
-      ? rawKey
-      : "sb_publishable_xzErg1NIVsxZInwJxz6xoQ_9QgZ-j60";
-  if (!url || !key) throw new Error("Voice account access is unavailable.");
-  const db = createClient<Database>(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: {
-      headers: { Authorization: `Bearer ${token}` },
-      fetch: (input, init) => {
-        const headers = new Headers(init?.headers);
-        headers.set("apikey", key);
-        if (headers.get("Authorization") === `Bearer ${key}` && key.startsWith("sb_")) {
-          headers.delete("Authorization");
-        }
-        return fetch(input, { ...init, headers });
-      },
-    },
+  if (!token || !token.trim()) {
+    throw new Error("Please sign in again before starting voice.");
+  }
+  const verified = await verifyFirebaseIdToken(token);
+  const userId = verified.uid;
+  const userEmail = verified.email ?? "";
+  const firestore = createFirestoreServerClient({
+    uid: userId,
+    idToken: token,
   });
-  const { data, error } = await db.auth.getUser(token);
-  if (error || !data.user) throw new Error("Please sign in again before starting voice.");
-  const userId = data.user.id;
-  const userEmail = data.user.email ?? "";
+  const db = createFirestoreCompatClient(firestore);
+
   const [profile, memories, reminders, tasks, ws, recentMsgs] = await Promise.all([
     db.from("profiles").select("name,nickname").eq("id", userId).maybeSingle(),
     db
@@ -87,9 +65,10 @@ export async function authorizeVoiceSession(token: string): Promise<VoiceSession
   for (const result of [profile, memories, reminders, tasks, ws, recentMsgs]) {
     if (result.error) throw new Error("Could not read your assistant context.");
   }
-  const settings = settingsSchema.parse(ws.data?.settings ?? defaultSettings);
+  const settings = settingsSchema.parse(ws.data?.["settings"] ?? defaultSettings);
   const personalMemories = (memories.data ?? []).filter(
-    (m) => parseTaggedMemory(m.content).tag !== "UNIVERSAL",
+    (m: Record<string, unknown>) =>
+      parseTaggedMemory(String(m["content"] ?? "")).tag !== "UNIVERSAL",
   );
   const sharedUniversalRules = getUniversalRules();
   const mergedUniversalRules = Array.from(
@@ -97,8 +76,11 @@ export async function authorizeVoiceSession(token: string): Promise<VoiceSession
   ).slice(0, 30);
 
   const contextJson = JSON.stringify({
-    name: profile.data?.nickname || profile.data?.name || "friend",
-    fullName: profile.data?.name || "friend",
+    name:
+      (profile.data?.["nickname"] as string | undefined) ||
+      (profile.data?.["name"] as string | undefined) ||
+      "friend",
+    fullName: (profile.data?.["name"] as string | undefined) || "friend",
     userInfo: settings.userInfo,
     aiCalibration: {
       ...settings.aiCalibration,
@@ -107,9 +89,11 @@ export async function authorizeVoiceSession(token: string): Promise<VoiceSession
     memories: personalMemories,
     reminders: reminders.data,
     tasks: tasks.data,
-    recentChats: (recentMsgs.data ?? []).map((m) => ({
-      role: m.role,
-      text: m.content.replace(/\n<!--actions:.*-->$/s, "").slice(0, 220),
+    recentChats: (recentMsgs.data ?? []).map((m: Record<string, unknown>) => ({
+      role: m["role"],
+      text: String(m["content"] ?? "")
+        .replace(/\n<!--actions:.*-->$/s, "")
+        .slice(0, 220),
     })),
   });
   return {

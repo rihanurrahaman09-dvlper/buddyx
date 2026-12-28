@@ -32,13 +32,7 @@ export const assembleDaySchedule = createServerFn({ method: "POST" })
       .parse(value),
   )
   .handler(async ({ data, context }) => {
-    const db = context.supabase;
-    const { data: wsRow } = await db
-      .from("workspace_settings")
-      .select("settings")
-      .eq("user_id", context.userId)
-      .maybeSingle();
-    const settings = settingsSchema.parse(wsRow?.settings ?? defaultSettings);
+    const { settings } = await context.repo.getWorkspaceSettingsDoc();
     const lead = settings.aiCalibration.alarmLeadMinutes;
 
     const ai = getGeminiClient();
@@ -101,17 +95,12 @@ ${data.works}`;
     }
 
     const parsed = planResponseSchema.parse(JSON.parse((response.text ?? "{}").trim()));
-    const { data: insertedTasks, error: taskErr } = await db
-      .from("planner_tasks")
-      .insert(
-        parsed.items.map((item) => ({
-          title: item.title,
-          day: data.day,
-          user_id: context.userId,
-        })),
-      )
-      .select("id,title,day,done");
-    if (taskErr) throw taskErr;
+    const insertedTasks = await context.repo.createPlannerTasksBatch(
+      parsed.items.map((item) => ({
+        title: item.title,
+        day: data.day,
+      })),
+    );
 
     let createdReminders = 0;
     if (data.createReminders) {
@@ -120,19 +109,22 @@ ${data.works}`;
         if (!item.dueAtIso) continue;
         const ts = new Date(item.dueAtIso).getTime();
         if (!Number.isFinite(ts) || ts <= nowMs) continue;
-        const { error: remErr } = await db.from("reminders").insert({
-          title: item.title,
-          due_at: new Date(ts).toISOString(),
-          recurrence: "once",
-          user_id: context.userId,
-        });
-        if (!remErr) createdReminders++;
+        try {
+          await context.repo.createReminder({
+            title: item.title,
+            dueAtIso: new Date(ts).toISOString(),
+            recurrence: "once",
+          });
+          createdReminders++;
+        } catch {
+          // continue creating remaining valid reminders
+        }
       }
     }
 
     return {
       summary: parsed.summary,
-      tasks: insertedTasks ?? [],
+      tasks: insertedTasks,
       remindersCreated: createdReminders,
     };
   });

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
-import { supabase } from "@/integrations/supabase/client";
+import { addPlannerTask } from "@/lib/firestore-client";
 import { enqueueOfflineTask } from "@/lib/offline-store";
 
 type BrowserSpeechRec = {
@@ -77,8 +77,7 @@ export function QuickCaptureModal() {
         enqueueOfflineTask({ title: clean, day });
         toast.success(`Saved offline for ${day} — will sync automatically.`);
       } else {
-        const res = await supabase.from("planner_tasks").insert({ title: clean, day });
-        if (res.error) throw res.error;
+        await addPlannerTask({ title: clean, day });
         await qc.invalidateQueries({ queryKey: ["planner"] });
         await qc.invalidateQueries({ queryKey: ["planner-overview"] });
         toast.success(`Added "${clean}" to Planner (${day})`);

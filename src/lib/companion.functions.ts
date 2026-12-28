@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { Type, type Part } from "@google/genai";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
+import { firestoreIdSchema } from "./firestore-types";
 import { getGeminiClient, isRateLimitError, withGeminiRetry } from "./gemini.server";
 import { detectNewsRegion } from "./global-news";
 import { resolvePlayableMedia } from "./media-search.server";
@@ -14,7 +15,6 @@ import {
   getLocalHourInTimezone,
   inferRegionFromTimezone,
 } from "./welcome";
-import { defaultSettings, settingsSchema } from "./workspace";
 
 const STANDARD_MODEL = "gemini-4-hydrogen";
 const FALLBACK_MODEL = "gemini-3.1-flash-lite";
@@ -52,39 +52,38 @@ export const generateDailyRecap = createServerFn({ method: "POST" })
       .parse(v ?? {}),
   )
   .handler(async ({ context }) => {
-    const db = context.supabase;
     const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-    const [wsRes, tasksRes, msgRes, cardRes, profRes] = await Promise.all([
-      db.from("workspace_settings").select("settings").eq("user_id", context.userId).maybeSingle(),
-      db
-        .from("planner_tasks")
-        .select("id,title,day,done,created_at")
-        .eq("user_id", context.userId)
-        .order("created_at", { ascending: false })
-        .limit(40),
-      db
-        .from("messages")
-        .select("id,role,content,created_at")
-        .eq("user_id", context.userId)
-        .gte("created_at", sinceIso)
-        .order("created_at", { ascending: false })
-        .limit(35),
-      db.from("flashcards").select("id,subject").eq("user_id", context.userId).limit(60),
-      db.from("profiles").select("name,nickname").eq("id", context.userId).maybeSingle(),
+    const [wsDoc, tasks, msgs, cards, profile] = await Promise.all([
+      context.repo.getWorkspaceSettingsDoc(),
+      context.repo.listPlannerTasks({ orderBy: "created_at", ascending: false, maxItems: 40 }),
+      context.repo.listMessages({ sinceIso, maxItems: 35 }),
+      context.repo.listFlashcards(60),
+      context.repo.getProfile(),
     ]);
 
-    const settings = settingsSchema.parse(wsRes.data?.settings ?? defaultSettings);
+    const settings = wsDoc.settings;
     const digest = buildRecapDigest({
-      tasks: tasksRes.data ?? [],
-      messages: msgRes.data ?? [],
-      flashcardsCount: cardRes.data?.length ?? 0,
+      tasks: tasks as Array<{
+        id: string;
+        title: string;
+        day: string;
+        done: boolean;
+        created_at: string;
+      }>,
+      messages: msgs as Array<{
+        id: string;
+        role: string;
+        content: string;
+        created_at: string;
+      }>,
+      flashcardsCount: cards.length,
       srProgress: settings.srProgress,
       totalSessions: settings.focusStreak.totalSessions,
       currentStreak: settings.focusStreak.currentStreak,
     });
 
-    const userName = profRes.data?.nickname || profRes.data?.name || "friend";
+    const userName = profile?.nickname || profile?.name || "friend";
     let aiNarrative = "";
     let nextRecommendation =
       digest.weakFlashcards > 0
@@ -147,7 +146,7 @@ export const studyLibraryAction = createServerFn({ method: "POST" })
   .inputValidator((v) =>
     z
       .object({
-        itemId: z.string().uuid(),
+        itemId: firestoreIdSchema,
         mode: z.enum(["summarize", "quiz", "ask"]),
         question: z.string().max(1000).optional(),
         saveFlashcards: z.boolean().default(true),
@@ -155,21 +154,19 @@ export const studyLibraryAction = createServerFn({ method: "POST" })
       .parse(v),
   )
   .handler(async ({ data, context }) => {
-    const db = context.supabase;
-    const [itemRes, wsRes] = await Promise.all([
-      db
-        .from("library_items")
-        .select("*")
-        .eq("id", data.itemId)
-        .eq("user_id", context.userId)
-        .maybeSingle(),
-      db.from("workspace_settings").select("settings").eq("user_id", context.userId).maybeSingle(),
+    const [itemRaw, wsDoc] = await Promise.all([
+      context.repo.getLibraryItem(data.itemId),
+      context.repo.getWorkspaceSettingsDoc(),
     ]);
-    if (itemRes.error || !itemRes.data) {
+    if (!itemRaw) {
       throw new Error("Library document not found.");
     }
-    const item = itemRes.data;
-    const settings = settingsSchema.parse(wsRes.data?.settings ?? defaultSettings);
+    const item = {
+      title: String(itemRaw["title"] ?? "Document"),
+      content: String(itemRaw["content"] ?? ""),
+      url: String(itemRaw["url"] ?? ""),
+    };
+    const settings = wsDoc.settings;
     const instruction = buildLibraryRagInstruction({
       title: item.title,
       mode: data.mode,
@@ -259,9 +256,8 @@ export const studyLibraryAction = createServerFn({ method: "POST" })
 
       const subject = parsed.subject.trim() || item.title.replace(/\.pdf$/i, "").slice(0, 60);
       if (data.saveFlashcards && parsed.cards.length > 0) {
-        await db.from("flashcards").insert(
+        await context.repo.createFlashcardsBatch(
           parsed.cards.map((c) => ({
-            user_id: context.userId,
             subject,
             question: c.question.slice(0, 500),
             answer: c.answer.slice(0, 800),
@@ -304,13 +300,7 @@ export const analyzeVisionFrame = createServerFn({ method: "POST" })
       .parse(v),
   )
   .handler(async ({ data, context }) => {
-    const db = context.supabase;
-    const { data: wsRow } = await db
-      .from("workspace_settings")
-      .select("settings")
-      .eq("user_id", context.userId)
-      .maybeSingle();
-    const settings = settingsSchema.parse(wsRow?.settings ?? defaultSettings);
+    const { settings } = await context.repo.getWorkspaceSettingsDoc();
     const contextLine = settings.userInfo.className
       ? `Student level: ${settings.userInfo.className}.`
       : "";
@@ -348,29 +338,17 @@ export const buildDailyBriefing = createServerFn({ method: "POST" })
       .parse(v ?? {}),
   )
   .handler(async ({ data, context }) => {
-    const db = context.supabase;
     const todayStr = data.day || getLocalDateInTimezone(data.tz);
     const hour = getLocalHourInTimezone(data.tz);
     const period =
       data.period === "auto" ? (hour >= 17 || hour < 4 ? "evening" : "morning") : data.period;
 
     const detectedBriefingRegion = detectNewsRegion(data.location || "Dhaka");
-    const [tasksRes, remRes, profRes, wsRes, weather, news, musicUrl] = await Promise.all([
-      db
-        .from("planner_tasks")
-        .select("id,title,done")
-        .eq("user_id", context.userId)
-        .eq("day", todayStr)
-        .limit(12),
-      db
-        .from("reminders")
-        .select("id,title,due_at")
-        .eq("user_id", context.userId)
-        .eq("done", false)
-        .order("due_at")
-        .limit(6),
-      db.from("profiles").select("name,nickname").eq("id", context.userId).maybeSingle(),
-      db.from("workspace_settings").select("settings").eq("user_id", context.userId).maybeSingle(),
+    const [tasksRaw, remsRaw, profile, wsDoc, weather, news, musicUrl] = await Promise.all([
+      context.repo.listPlannerTasks({ day: todayStr, maxItems: 12 }),
+      context.repo.listReminders({ done: false, maxItems: 6 }),
+      context.repo.getProfile(),
+      context.repo.getWorkspaceSettingsDoc(),
       fetchLiveWeather(data.location || "Dhaka").catch(() => null),
       fetchLiveNews("top", 3, detectedBriefingRegion.code).catch(() => ({
         found: false,
@@ -387,14 +365,16 @@ export const buildDailyBriefing = createServerFn({ method: "POST" })
       ).catch(() => ""),
     ]);
 
-    const settings = settingsSchema.parse(wsRes.data?.settings ?? defaultSettings);
+    const settings = wsDoc.settings;
     const preferredLanguage = settings.userInfo.preferredLanguage.trim() || "English";
-    const name = profRes.data?.nickname || profRes.data?.name || "friend";
-    const pendingTasks = (tasksRes.data ?? []).filter((t) => !t.done).map((t) => t.title);
-    const doneTasks = (tasksRes.data ?? []).filter((t) => t.done).map((t) => t.title);
-    const upcomingAlarms = (remRes.data ?? []).map(
+    const name = profile?.nickname || profile?.name || "friend";
+    const pendingTasks = tasksRaw.filter((t) => !t["done"]).map((t) => String(t["title"] ?? ""));
+    const doneTasks = tasksRaw
+      .filter((t) => Boolean(t["done"]))
+      .map((t) => String(t["title"] ?? ""));
+    const upcomingAlarms = remsRaw.map(
       (r) =>
-        `${r.title} (${new Date(r.due_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})`,
+        `${String(r["title"] ?? "")} (${new Date(String(r["due_at"])).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})`,
     );
 
     const weatherLine =
@@ -455,30 +435,22 @@ export const getStartupWelcome = createServerFn({ method: "POST" })
       .parse(v ?? {}),
   )
   .handler(async ({ data, context }) => {
-    const db = context.supabase;
     const todayStr = getLocalDateInTimezone(data.tz);
     const region = inferRegionFromTimezone(data.tz);
     const newsQuery = region.countryQuery !== "world" ? region.countryQuery : "top";
     const detectedNewsRegion = detectNewsRegion(region.countryQuery, newsQuery);
 
-    const [profRes, tasksRes, remRes, wsRes, newsRes] = await Promise.all([
-      db.from("profiles").select("name,nickname").eq("id", context.userId).maybeSingle(),
-      db
-        .from("planner_tasks")
-        .select("title,done,day")
-        .eq("user_id", context.userId)
-        .eq("day", todayStr)
-        .eq("done", false)
-        .order("created_at")
-        .limit(4),
-      db
-        .from("reminders")
-        .select("title,due_at")
-        .eq("user_id", context.userId)
-        .eq("done", false)
-        .order("due_at")
-        .limit(5),
-      db.from("workspace_settings").select("settings").eq("user_id", context.userId).maybeSingle(),
+    const [profile, tasksRaw, remsRaw, wsDoc, newsRes] = await Promise.all([
+      context.repo.getProfile(),
+      context.repo.listPlannerTasks({
+        day: todayStr,
+        done: false,
+        orderBy: "created_at",
+        ascending: true,
+        maxItems: 4,
+      }),
+      context.repo.listReminders({ done: false, maxItems: 5 }),
+      context.repo.getWorkspaceSettingsDoc(),
       fetchLiveNews(newsQuery, 4, detectedNewsRegion.code).catch(() => ({
         found: false,
         query: newsQuery,
@@ -486,13 +458,16 @@ export const getStartupWelcome = createServerFn({ method: "POST" })
       })),
     ]);
 
-    const name = profRes.data?.nickname || profRes.data?.name || "friend";
-    const settings = settingsSchema.parse(wsRes.data?.settings ?? defaultSettings);
-    const nextTask = tasksRes.data?.[0]?.title ?? null;
+    const name = profile?.nickname || profile?.name || "friend";
+    const settings = wsDoc.settings;
+    const nextTask = tasksRaw[0] ? String(tasksRaw[0]["title"] ?? "") : null;
 
     const nowMs = Date.now();
     const soonThresholdMs = nowMs + 6 * 60 * 60 * 1000;
-    const reminders = remRes.data ?? [];
+    const reminders = remsRaw.map((r) => ({
+      title: String(r["title"] ?? ""),
+      due_at: String(r["due_at"] ?? ""),
+    }));
     const nextAlarm = reminders.find((r) => new Date(r.due_at).getTime() >= nowMs) ?? reminders[0];
 
     let nextAlarmTime: string | null = null;

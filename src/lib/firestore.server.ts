@@ -1,3 +1,4 @@
+import firebaseAppletConfig from "../../firebase-applet-config.json";
 import { assertWithinDocumentBudget, chunkArray, FIRESTORE_LIMITS } from "./firestore-types";
 
 /**
@@ -56,12 +57,15 @@ export interface StructuredQueryOrder {
 }
 
 export interface FirestoreWriteOp {
-  type: "set" | "delete";
+  type: "set" | "update" | "delete";
   path: string; // relative to documents root, e.g. "users/{uid}/messages/{id}"
   data?: Record<string, unknown>;
+  updateMask?: string[];
+  serverTimestamps?: string[];
 }
 
 export function resolveFirestoreProjectId(): string {
+  const fromApplet = firebaseAppletConfig.projectId?.trim();
   const fromProcess =
     typeof process !== "undefined" && process.env
       ? process.env["FIREBASE_PROJECT_ID"] || process.env["VITE_FIREBASE_PROJECT_ID"]
@@ -70,13 +74,23 @@ export function resolveFirestoreProjectId(): string {
     typeof import.meta !== "undefined" && import.meta.env
       ? (import.meta.env["VITE_FIREBASE_PROJECT_ID"] as string | undefined)
       : undefined;
-  const projectId = (fromProcess || fromVite || "").trim();
+  const projectId = (fromApplet || fromProcess || fromVite || "").trim();
   if (!projectId) {
     throw new Error(
       "Missing FIREBASE_PROJECT_ID / VITE_FIREBASE_PROJECT_ID for server Firestore client.",
     );
   }
   return projectId;
+}
+
+export function resolveFirestoreDatabaseId(): string {
+  const fromApplet = firebaseAppletConfig.firestoreDatabaseId?.trim();
+  if (fromApplet) return fromApplet;
+  const fromProcess =
+    typeof process !== "undefined" && process.env
+      ? process.env["FIREBASE_DATABASE_ID"] || process.env["VITE_FIREBASE_DATABASE_ID"]
+      : undefined;
+  return (fromProcess || "(default)").trim();
 }
 
 export function encodeFirestoreValue(value: unknown): FirestoreRestValue {
@@ -227,7 +241,7 @@ export class FirestoreServerClient {
     this.uid = options.uid.trim();
     this.idToken = options.idToken.trim();
     this.projectId = (options.projectId || resolveFirestoreProjectId()).trim();
-    this.databaseId = (options.databaseId || "(default)").trim();
+    this.databaseId = (options.databaseId || resolveFirestoreDatabaseId()).trim();
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.docsRootName = `projects/${this.projectId}/databases/${this.databaseId}/documents`;
     this.baseUrl = `https://firestore.googleapis.com/v1/${this.docsRootName}`;
@@ -276,10 +290,33 @@ export class FirestoreServerClient {
   async setDoc(
     path: string,
     data: Record<string, unknown>,
-    options: { merge?: boolean } = {},
+    options: { merge?: boolean; serverTimestamps?: string[] } = {},
   ): Promise<DecodedFirestoreDoc> {
     assertOwnedPath(this.uid, path);
     assertWithinDocumentBudget(data, FIRESTORE_LIMITS.maxDocumentBytes, `Document ${path}`);
+
+    if (options.serverTimestamps && options.serverTimestamps.length > 0) {
+      await this.commitWrites([
+        {
+          type: options.merge ? "update" : "set",
+          path,
+          data,
+          ...(options.merge ? { updateMask: Object.keys(data) } : {}),
+          serverTimestamps: options.serverTimestamps,
+        },
+      ]);
+      const nowIso = new Date().toISOString();
+      const merged: Record<string, unknown> = { ...data };
+      for (const field of options.serverTimestamps) merged[field] = nowIso;
+      const segments = path.split("/").filter(Boolean);
+      return {
+        id: segments.at(-1) ?? "",
+        path,
+        data: merged,
+        updateTime: nowIso,
+      };
+    }
+
     const fields = encodeFirestoreFields(data);
     let url = `${this.baseUrl}/${encodeDocumentPath(path)}`;
     if (options.merge) {
@@ -385,12 +422,27 @@ export class FirestoreServerClient {
         if (op.type === "delete") {
           return { delete: docName };
         }
-        return {
+        const serverFields = (op.serverTimestamps ?? []).filter(Boolean);
+        const rawData = { ...(op.data ?? {}) };
+        for (const sf of serverFields) delete rawData[sf];
+        const fields = encodeFirestoreFields(rawData);
+        const writeObj: Record<string, unknown> = {
           update: {
             name: docName,
-            fields: encodeFirestoreFields(op.data ?? {}),
+            fields,
           },
         };
+        if (op.type === "update") {
+          const maskPaths = Array.from(new Set([...(op.updateMask ?? Object.keys(rawData))]));
+          writeObj["updateMask"] = { fieldPaths: maskPaths };
+        }
+        if (serverFields.length > 0) {
+          writeObj["updateTransforms"] = serverFields.map((fieldPath) => ({
+            fieldPath,
+            setToServerValue: "REQUEST_TIME",
+          }));
+        }
+        return writeObj;
       });
       const res = await this.request(url, {
         method: "POST",

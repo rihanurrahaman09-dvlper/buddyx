@@ -21,10 +21,10 @@ import { VoiceQuizModal } from "@/components/VoiceQuizModal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
-import { supabase } from "@/integrations/supabase/client";
+import { fetchFlashcards, fetchWorkspaceSettings } from "@/lib/firestore-client";
 import { getUnlockedAccessories, updateFocusStreakStats } from "@/lib/avatar-life";
 import { speakWithBuddyVoice } from "@/lib/voice-tts";
-import { defaultSettings, settingsSchema, type CardSrEntry } from "@/lib/workspace";
+import { defaultSettings, type CardSrEntry } from "@/lib/workspace";
 import { changeWorkspace } from "@/lib/workspace.functions";
 
 const PRESETS = [15, 25, 45, 60] as const;
@@ -96,20 +96,12 @@ export function FocusTimer() {
 
   const workspace = useQuery({
     queryKey: ["workspace"],
-    queryFn: async () => {
-      const r = await supabase.from("workspace_settings").select("settings").maybeSingle();
-      if (r.error) throw r.error;
-      return settingsSchema.parse(r.data?.settings ?? defaultSettings);
-    },
+    queryFn: fetchWorkspaceSettings,
   });
 
   const flashcards = useQuery({
     queryKey: ["flashcards"],
-    queryFn: async () => {
-      const r = await supabase.from("flashcards").select("*").order("created_at");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchFlashcards(250),
   });
 
   const settings = workspace.data ?? defaultSettings;

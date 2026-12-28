@@ -61,19 +61,19 @@ sensitiveDataVisible =
 - **Rule G**: Owner leaves frame → hidden immediately.
 - **Rule H**: Camera/model/verification error → hidden immediately (fail-closed).
 
-Face recognition is a **presence/privacy signal only**. It never replaces Supabase authentication or authorization.
+Face recognition is a **presence/privacy signal only**. It never replaces Firebase authentication or authorization.
 
 ## Current Limitations (Honest Disclosure)
 
-1. **Storage is memory-only (fail-closed)**: This repo forbids modifying `supabase/migrations/` or `drizzle/` automatically, and no encrypted `vision_*` database tables exist yet. Enrolled faces and scene memory live strictly in volatile per-user RAM and clear on refresh or purge. No biometric templates are written to `localStorage` or `sessionStorage`.
+1. **Device-local encrypted storage only**: No biometric templates are uploaded to Firestore or written to `localStorage`/`sessionStorage`. In the browser, `WebFaceStorageAdapter` stores an AES-GCM-256 encrypted vault in IndexedDB scoped per Firebase UID (falling back to volatile RAM if unavailable).
 2. **External model assets / offline limitation**: MediaPipe WASM/models (`cdn.jsdelivr.net`, `storage.googleapis.com`) and SFace ONNX (`huggingface.co`) are loaded at runtime on demand. Offline environments or strict CSP/CORS firewalls will display `Camera detection unavailable` or `MODEL_UNAVAILABLE`.
 3. **Liveness is NOT bank-grade anti-spoofing**: Our liveness module checks EAR blink, micro-movement, and landmark stability to raise confidence against static images. It is **not** certified ISO/IEC 30107-3 PAD and can still be challenged by high-quality video replay or depthless spoofing.
 4. **Electron storage adapter is a stub interface only**: `ElectronFaceStorageAdapter` defines the `safeStorage` IPC contract for an external Electron host bridge and fails closed if invoked without one.
 5. **No real-device verification in headless container**: Browser smoke verification runs without a physical webcam; live multi-face recognition accuracy and frame rate should be tested manually on target hardware.
 
-## Future Persistent Encrypted Supabase Schema (Reference Only — Not Applied)
+## Legacy SQL Schema Reference (Reference Only — Not Applied)
 
-To enable encrypted cross-session persistence via Supabase (outside this isolated module, managed through Lovable migrations):
+Legacy SQL reference below is kept solely for historical documentation and is not used by the Firebase backend:
 
 ```sql
 create table vision_people (

@@ -1,4 +1,4 @@
-import { supabase } from "@/integrations/supabase/client";
+import { waitForFirebaseAuth } from "@/lib/firebase-auth";
 import type {
   ElectronVisionBridge,
   EncryptedFaceEnvelope,
@@ -197,8 +197,8 @@ export class ElectronFaceStorageAdapter implements FaceStorageAdapter {
 
   private async defaultResolveUserId(): Promise<string | null> {
     try {
-      const { data } = await supabase.auth.getSession();
-      return data.session?.user?.id ?? null;
+      const user = await waitForFirebaseAuth();
+      return user?.uid ?? null;
     } catch {
       return null;
     }

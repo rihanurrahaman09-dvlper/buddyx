@@ -1,6 +1,5 @@
 import type { Part } from "@google/genai";
-import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database } from "@/integrations/supabase/types";
+import type { FirestoreCompatClient } from "./firestore-repo.server";
 import { getGeminiClient, withGeminiRetry } from "./gemini.server";
 import { rankSemanticMatches, type SemanticCandidate } from "./search-math";
 
@@ -14,7 +13,7 @@ export type WorkspaceMatchResult = {
   score: number;
 };
 
-type DB = SupabaseClient<Database>;
+type DB = FirestoreCompatClient;
 
 async function embedParts(parts: Part[]): Promise<number[]> {
   const ai = getGeminiClient();

@@ -6,7 +6,8 @@ import {
   type FirebaseOptions,
 } from "firebase/app";
 import { getAuth, type Auth } from "firebase/auth";
-import { getFirestore, type Firestore } from "firebase/firestore";
+import { doc, getDocFromServer, getFirestore, type Firestore } from "firebase/firestore";
+import firebaseAppletConfig from "../../firebase-applet-config.json";
 
 export const REQUIRED_FIREBASE_ENV_KEYS = [
   "VITE_FIREBASE_API_KEY",
@@ -23,12 +24,22 @@ interface BuddyxFirebaseGlobal {
   __buddyxFirebaseApp__?: FirebaseApp;
   __buddyxFirebaseAuth__?: Auth;
   __buddyxFirebaseDb__?: Firestore;
+  __buddyxConnectionTested__?: boolean;
 }
 
 const firebaseGlobal = globalThis as typeof globalThis & BuddyxFirebaseGlobal;
 
-function readEnvValue(key: FirebaseEnvKey): string | undefined {
-  const fromVite = import.meta.env[key];
+const APPLET_FALLBACKS: Record<FirebaseEnvKey, string> = {
+  VITE_FIREBASE_API_KEY: firebaseAppletConfig.apiKey || "",
+  VITE_FIREBASE_AUTH_DOMAIN: firebaseAppletConfig.authDomain || "",
+  VITE_FIREBASE_PROJECT_ID: firebaseAppletConfig.projectId || "",
+  VITE_FIREBASE_STORAGE_BUCKET: firebaseAppletConfig.storageBucket || "",
+  VITE_FIREBASE_MESSAGING_SENDER_ID: firebaseAppletConfig.messagingSenderId || "",
+  VITE_FIREBASE_APP_ID: firebaseAppletConfig.appId || "",
+};
+
+function readRawEnv(key: string): string | undefined {
+  const fromVite = (import.meta.env as Record<string, unknown> | undefined)?.[key];
   if (typeof fromVite === "string" && fromVite.trim().length > 0) {
     return fromVite.trim();
   }
@@ -41,6 +52,25 @@ function readEnvValue(key: FirebaseEnvKey): string | undefined {
   return undefined;
 }
 
+function readEnvValue(key: FirebaseEnvKey): string | undefined {
+  // Prefer the native provisioned firebase-applet-config.json when present; fall back to env vars.
+  const fromApplet = APPLET_FALLBACKS[key];
+  if (fromApplet && fromApplet.trim().length > 0) {
+    return fromApplet.trim();
+  }
+  return readRawEnv(key);
+}
+
+export function resolveFirebaseDatabaseId(): string {
+  const fromApplet = firebaseAppletConfig.firestoreDatabaseId?.trim();
+  if (fromApplet) return fromApplet;
+  return (
+    readRawEnv("VITE_FIREBASE_DATABASE_ID") || readRawEnv("FIREBASE_DATABASE_ID") || "(default)"
+  );
+}
+
+export const FIREBASE_DATABASE_ID: string = resolveFirebaseDatabaseId();
+
 export function getMissingFirebaseEnvVars(): FirebaseEnvKey[] {
   return REQUIRED_FIREBASE_ENV_KEYS.filter((key) => !readEnvValue(key));
 }
@@ -52,6 +82,8 @@ export function readFirebaseConfig(): FirebaseOptions {
   const storageBucket = readEnvValue("VITE_FIREBASE_STORAGE_BUCKET");
   const messagingSenderId = readEnvValue("VITE_FIREBASE_MESSAGING_SENDER_ID");
   const appId = readEnvValue("VITE_FIREBASE_APP_ID");
+  const measurementId =
+    firebaseAppletConfig.measurementId?.trim() || readRawEnv("VITE_FIREBASE_MEASUREMENT_ID");
 
   return {
     ...(apiKey ? { apiKey } : {}),
@@ -60,6 +92,7 @@ export function readFirebaseConfig(): FirebaseOptions {
     ...(storageBucket ? { storageBucket } : {}),
     ...(messagingSenderId ? { messagingSenderId } : {}),
     ...(appId ? { appId } : {}),
+    ...(measurementId ? { measurementId } : {}),
   };
 }
 
@@ -103,16 +136,30 @@ export function getFirebaseAuth(): Auth {
   return authInstance;
 }
 
+async function testConnection(db: Firestore): Promise<void> {
+  if (typeof window === "undefined" || firebaseGlobal.__buddyxConnectionTested__) return;
+  firebaseGlobal.__buddyxConnectionTested__ = true;
+  try {
+    await getDocFromServer(doc(db, "test", "connection"));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("the client is offline")) {
+      console.error("Please check your Firebase configuration.");
+    }
+  }
+}
+
 export function getFirebaseDb(): Firestore {
   if (firebaseGlobal.__buddyxFirebaseDb__) {
     return firebaseGlobal.__buddyxFirebaseDb__;
   }
-  const dbInstance = getFirestore(getFirebaseApp());
+  // CRITICAL: always pass the explicit provisioned Firestore database ID.
+  const dbInstance = getFirestore(getFirebaseApp(), resolveFirebaseDatabaseId());
   firebaseGlobal.__buddyxFirebaseDb__ = dbInstance;
+  void testConnection(dbInstance);
   return dbInstance;
 }
 
-// Reusable singleton instances when all required env vars are present.
+// Reusable singleton instances when all required config values are present.
 // Auth is initialized strictly in browser contexts for SSR safety.
 export const firebaseApp: FirebaseApp | null = isFirebaseConfigured ? getFirebaseApp() : null;
 export const firebaseAuth: Auth | null =

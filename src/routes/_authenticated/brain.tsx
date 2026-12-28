@@ -19,7 +19,17 @@ import { downloadText } from "@/components/WorkspacePanels";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  createMemory,
+  fetchFlashcards,
+  fetchMemories,
+  fetchRecentMessages,
+  fetchTopics,
+  fetchWorkspaceSettings,
+  removeFlashcard,
+  removeMemory,
+  removeMessagesBatch,
+} from "@/lib/firestore-client";
 import { PrivacyGate } from "@/vision";
 import { isVisibleMemoryTag } from "@/lib/knowledge-scope";
 import { memoriesToMarkdown } from "@/lib/routines";
@@ -29,7 +39,6 @@ import {
   defaultSettings,
   formatTaggedMemory,
   parseTaggedMemory,
-  settingsSchema,
   type MemoryTag,
 } from "@/lib/workspace";
 
@@ -59,44 +68,22 @@ function BrainPage() {
 
   const workspace = useQuery({
     queryKey: ["workspace"],
-    queryFn: async () => {
-      const r = await supabase.from("workspace_settings").select("settings").maybeSingle();
-      if (r.error) throw r.error;
-      return settingsSchema.parse(r.data?.settings ?? defaultSettings);
-    },
+    queryFn: fetchWorkspaceSettings,
   });
 
   const memories = useQuery({
     queryKey: ["memories"],
-    queryFn: async () => {
-      const r = await supabase
-        .from("memories")
-        .select("*")
-        .order("created_at", { ascending: false });
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: fetchMemories,
   });
 
   const topics = useQuery({
     queryKey: ["topics"],
-    queryFn: async () => {
-      const r = await supabase
-        .from("topics")
-        .select("id,title,updated_at")
-        .order("updated_at", { ascending: false });
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchTopics(100),
   });
 
   const flashcards = useQuery({
     queryKey: ["flashcards"],
-    queryFn: async () => {
-      const r = await supabase.from("flashcards").select("*").order("created_at");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchFlashcards(250),
   });
 
   const settings = workspace.data ?? defaultSettings;
@@ -120,14 +107,14 @@ function BrainPage() {
     e.preventDefault();
     if (!newMemory.trim()) return;
     const content = formatTaggedMemory(newTag, newMemory.trim());
-    const r = await supabase.from("memories").insert({ content });
-    if (r.error) {
+    try {
+      await createMemory(content);
+      setNewMemory("");
+      void qc.invalidateQueries({ queryKey: ["memories"] });
+      toast.success("Memory saved!");
+    } catch {
       toast.error("Could not save memory.");
-      return;
     }
-    setNewMemory("");
-    void qc.invalidateQueries({ queryKey: ["memories"] });
-    toast.success("Memory saved!");
   }
 
   async function deleteTimeHistory(e: React.FormEvent) {
@@ -136,34 +123,30 @@ function BrainPage() {
       toast.error("Pick a time range, topic, or matching text first.");
       return;
     }
-    let query = supabase.from("messages").select("id,content,created_at,topic_id");
-    if (selectedTopicId !== "all") query = query.eq("topic_id", selectedTopicId);
-    if (fromDt) query = query.gte("created_at", new Date(fromDt).toISOString());
-    if (toDt) query = query.lte("created_at", new Date(toDt).toISOString());
-    const { data, error } = await query;
-    if (error) {
-      toast.error("Could not inspect chat history.");
-      return;
-    }
-    const needle = matchMsgText.trim().toLowerCase();
-    const matched = (data ?? []).filter((m) => !needle || m.content.toLowerCase().includes(needle));
-    if (!matched.length) {
-      toast("No messages matched that filter.");
-      return;
-    }
-    const del = await supabase
-      .from("messages")
-      .delete()
-      .in(
-        "id",
-        matched.map((m) => m.id),
-      );
-    if (del.error) {
+    try {
+      const rows = await fetchRecentMessages({
+        ...(selectedTopicId !== "all" ? { topicId: selectedTopicId } : {}),
+        ...(fromDt ? { sinceIso: new Date(fromDt).toISOString() } : {}),
+        maxItems: 500,
+      });
+      const toMs = toDt ? new Date(toDt).getTime() : null;
+      const needle = matchMsgText.trim().toLowerCase();
+      const matched = rows.filter((m) => {
+        if (toMs !== null && Number.isFinite(toMs) && Date.parse(m.created_at) > toMs) {
+          return false;
+        }
+        return !needle || m.content.toLowerCase().includes(needle);
+      });
+      if (!matched.length) {
+        toast("No messages matched that filter.");
+        return;
+      }
+      await removeMessagesBatch(matched.map((m) => m.id));
+      void qc.invalidateQueries({ queryKey: ["messages"] });
+      toast.success(`Deleted ${matched.length} message(s).`);
+    } catch {
       toast.error("Could not delete selected history.");
-      return;
     }
-    void qc.invalidateQueries({ queryKey: ["messages"] });
-    toast.success(`Deleted ${matched.length} message(s).`);
   }
 
   return (
@@ -273,8 +256,12 @@ function BrainPage() {
                       className="size-7 shrink-0"
                       aria-label={`Delete memory ${m.text}`}
                       onClick={async () => {
-                        await supabase.from("memories").delete().eq("id", m.id);
-                        void qc.invalidateQueries({ queryKey: ["memories"] });
+                        try {
+                          await removeMemory(m.id);
+                          void qc.invalidateQueries({ queryKey: ["memories"] });
+                        } catch {
+                          toast.error("Could not delete memory.");
+                        }
                       }}
                     >
                       <Trash2 className="size-3.5 text-destructive" />
@@ -336,8 +323,12 @@ function BrainPage() {
                     className="size-6"
                     aria-label="Delete flashcard"
                     onClick={async () => {
-                      await supabase.from("flashcards").delete().eq("id", currentCard.id);
-                      void qc.invalidateQueries({ queryKey: ["flashcards"] });
+                      try {
+                        await removeFlashcard(currentCard.id);
+                        void qc.invalidateQueries({ queryKey: ["flashcards"] });
+                      } catch {
+                        toast.error("Could not delete flashcard.");
+                      }
                     }}
                   >
                     <Trash2 className="size-3.5 text-destructive" />

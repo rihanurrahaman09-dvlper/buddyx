@@ -1,4 +1,4 @@
-import { supabase } from "@/integrations/supabase/client";
+import { waitForFirebaseAuth } from "@/lib/firebase-auth";
 import { VISION_CONFIG } from "../config/vision.config";
 import type { FaceEmbeddingRecord, PersonProfile } from "../types/person.types";
 import type { SceneSnapshot } from "../types/scene.types";
@@ -187,7 +187,7 @@ export interface WebFaceStorageOptions {
  * Web storage adapter for biometric templates and scene metadata.
  *
  * SECURITY & PERSISTENCE DESIGN:
- * - Reuses the existing authenticated Supabase session (`supabase.auth.getSession()`).
+ * - Reuses the existing authenticated Firebase session (`waitForFirebaseAuth()`).
  * - NEVER writes plaintext biometric embeddings or names to localStorage/sessionStorage.
  * - When Web Crypto + IndexedDB are available, encrypts each user's vault with a
  *   non-extractable AES-GCM-256 `CryptoKey` stored separately inside IndexedDB, so
@@ -211,8 +211,8 @@ export class WebFaceStorageAdapter implements FaceStorageAdapter {
       options.resolveAuthenticatedUserId ??
       (async () => {
         try {
-          const { data } = await supabase.auth.getSession();
-          return data.session?.user?.id ?? null;
+          const user = await waitForFirebaseAuth();
+          return user?.uid ?? null;
         } catch {
           return null;
         }

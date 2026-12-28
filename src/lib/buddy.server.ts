@@ -6,9 +6,9 @@ import {
   type Part,
   type Tool,
 } from "@google/genai";
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import type { Database } from "@/integrations/supabase/types";
+import type { FirestoreCompatClient } from "./firestore-repo.server";
+import { FirestoreServerError } from "./firestore.server";
 import {
   extractErrorMessage,
   extractErrorStatus,
@@ -69,7 +69,7 @@ export type ChatAttachment = {
   textContent?: string | undefined;
 };
 
-type DB = SupabaseClient<Database>;
+type DB = FirestoreCompatClient;
 
 const TRANSCRIBE_MODEL = "gemini-3.5-flash-lite";
 
@@ -885,9 +885,7 @@ export async function runBuddy(
 ) {
   const ai = getGeminiClient();
   const [authRes, ...results] = await Promise.all([
-    options.viewerEmail !== undefined
-      ? Promise.resolve({ data: { user: { email: options.viewerEmail } } })
-      : db.auth.getUser().catch(() => ({ data: { user: null } })),
+    Promise.resolve({ data: { user: { email: options.viewerEmail ?? null } } }),
     db.from("profiles").select("name,nickname").eq("id", userId).maybeSingle(),
     db
       .from("memories")
@@ -2711,11 +2709,21 @@ export function friendlyError(error: unknown) {
     typeof (error as { hint?: unknown }).hint === "string"
       ? (error as { hint: string }).hint
       : "";
-  const isSupabaseOrSessionError =
+  if (
+    error instanceof FirestoreServerError &&
+    (error.status === 401 ||
+      error.status === 403 ||
+      error.code === "UNAUTHENTICATED" ||
+      error.code === "PERMISSION_DENIED")
+  ) {
+    console.warn("Firestore permission/auth error:", error.status, error.code, message);
+    return "Your session or database permissions expired. Please refresh or sign in again.";
+  }
+  const isDatabaseOrSessionError =
     /double check your api key/i.test(hint) ||
     /row-level security|pgrst|jwt expired|invalid jwt|authapierror/i.test(message);
-  if (isSupabaseOrSessionError) {
-    console.warn("Supabase session/key error:", message, hint);
+  if (isDatabaseOrSessionError) {
+    console.warn("Database session/config error:", message, hint);
     return "Your session or database configuration expired. Please refresh or sign in again.";
   }
   const status = extractErrorStatus(error);

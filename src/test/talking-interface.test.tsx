@@ -70,13 +70,16 @@ describe("Talking interface, custom robot, persistent media player, and mini mod
     expect(container.querySelector(".buddy-style-visor")).not.toBeNull();
   });
 
-  it("renders animated BuddyLogo with pulse ring and custom style", () => {
+  it("renders minimal animated BuddyLogo with voice-wave bars and custom style", () => {
     const { container } = render(
       <BuddyLogo state="speaking" robotStyle="cyber" robotColor="violet" size={40} />,
     );
-    expect(container.querySelector(".buddy-logo-speaking")).not.toBeNull();
-    expect(container.querySelector(".buddy-logo-ring")).not.toBeNull();
-    expect(container.querySelector(".buddy-logo-mouth")).not.toBeNull();
+    const logo = container.querySelector(".buddy-logo-speaking");
+    expect(logo).not.toBeNull();
+    expect(logo?.getAttribute("data-robot-style")).toBe("cyber");
+    expect(container.querySelector(".buddy-logo-bar-1")).not.toBeNull();
+    expect(container.querySelector(".buddy-logo-bar-2")).not.toBeNull();
+    expect(container.querySelector(".buddy-logo-bar-3")).not.toBeNull();
   });
 
   it("renders VoiceWave bars", () => {

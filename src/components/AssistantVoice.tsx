@@ -136,12 +136,12 @@ export function AssistantVoice({
 
       {showAvatar && (
         <div
-          className={`relative rounded-3xl border px-5 py-4 transition-all duration-300 ${
+          className={`relative rounded-2xl border px-5 py-4 transition-colors duration-300 ${
             avatarState === "speaking"
-              ? "border-primary/45 bg-card/90 shadow-glow"
+              ? "border-primary/40 bg-card/85 shadow-xs"
               : activeStage
-                ? "border-primary/25 bg-card/65"
-                : "border-border/60 bg-card/45"
+                ? "border-border bg-card/70"
+                : "border-border/60 bg-card/50"
           }`}
         >
           <BuddyAvatar
@@ -163,7 +163,7 @@ export function AssistantVoice({
       )}
 
       {!showAvatar && activeStage && (
-        <div className="my-2 rounded-2xl border border-primary/30 bg-card/80 px-5 py-3 shadow-glow">
+        <div className="my-2 rounded-2xl border border-border/80 bg-card/80 px-5 py-3 shadow-xs">
           <VoiceWave state={avatarState} level={avatarLevel} compact={compact} />
         </div>
       )}

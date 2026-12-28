@@ -1,7 +1,8 @@
-import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import type { Database } from "@/integrations/supabase/types";
 import { extractBearerToken, verifyFirebaseIdToken } from "./firebase-auth.server";
+import { createFirestoreCompatClient } from "./firestore-repo.server";
+import { createFirestoreServerClient } from "./firestore.server";
+import { firestoreIdSchema } from "./firestore-types";
 import { friendlyError, runBuddy, type ChatAttachment } from "./buddy.server";
 
 const chatBodySchema = z.object({
@@ -11,7 +12,7 @@ const chatBodySchema = z.object({
     .string()
     .nullable()
     .optional()
-    .transform((v) => (v && /^[0-9a-f-]{36}$/i.test(v) ? v : null)),
+    .transform((v) => (v && firestoreIdSchema.safeParse(v).success ? v : null)),
   attachment: z
     .object({
       name: z.string().min(1).max(200),
@@ -21,34 +22,6 @@ const chatBodySchema = z.object({
     })
     .optional(),
 });
-
-function createUnmigratedDbClient(): ReturnType<typeof createClient<Database>> {
-  const unmigratedError = new Error(
-    "This data repository is pending Stage 3 migration from Supabase to Firebase Firestore.",
-  );
-  const emptyQuery = {
-    select: () => emptyQuery,
-    insert: () => emptyQuery,
-    upsert: () => emptyQuery,
-    update: () => emptyQuery,
-    delete: () => emptyQuery,
-    eq: () => emptyQuery,
-    neq: () => emptyQuery,
-    in: () => emptyQuery,
-    ilike: () => emptyQuery,
-    gte: () => emptyQuery,
-    lte: () => emptyQuery,
-    order: () => emptyQuery,
-    limit: () => emptyQuery,
-    maybeSingle: async () => ({ data: null, error: unmigratedError }),
-    single: async () => ({ data: null, error: unmigratedError }),
-    then: (resolve: (val: { data: null; error: Error }) => unknown) =>
-      Promise.resolve({ data: null, error: unmigratedError }).then(resolve),
-  };
-  return {
-    from: () => emptyQuery,
-  } as unknown as ReturnType<typeof createClient<Database>>;
-}
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -92,8 +65,14 @@ export async function handleBuddyChatHttpRequest(request: Request): Promise<Resp
         }
       : undefined;
 
+    const firestore = createFirestoreServerClient({
+      uid: verified.uid,
+      idToken: token,
+    });
+    const db = createFirestoreCompatClient(firestore);
+
     const result = await runBuddy(
-      createUnmigratedDbClient(),
+      db,
       verified.uid,
       body.text,
       body.tz,

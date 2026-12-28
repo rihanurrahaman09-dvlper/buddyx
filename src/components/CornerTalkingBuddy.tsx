@@ -192,7 +192,7 @@ export function CornerTalkingBuddy() {
     return (
       <>
         <div className="buddy-panel-enter fixed right-4 bottom-16 z-40 flex flex-col items-end gap-1.5 md:bottom-4">
-          <div className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-card/95 py-1.5 pr-1.5 pl-1.5 shadow-glow backdrop-blur-xl">
+          <div className="flex items-center gap-1.5 rounded-full border border-border bg-card/95 py-1.5 pr-1.5 pl-1.5 shadow-sm backdrop-blur-xl">
             <button
               type="button"
               onClick={startVoice}

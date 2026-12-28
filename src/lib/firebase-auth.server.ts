@@ -1,4 +1,5 @@
 import { createVerify } from "node:crypto";
+import firebaseAppletConfig from "../../firebase-applet-config.json";
 
 const GOOGLE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
@@ -34,12 +35,13 @@ interface CertCache {
 let certCache: CertCache | null = null;
 
 function resolveFirebaseProjectId(): string {
+  const fromApplet = firebaseAppletConfig.projectId?.trim();
   const fromProcess =
     typeof process !== "undefined"
       ? process.env["FIREBASE_PROJECT_ID"] || process.env["VITE_FIREBASE_PROJECT_ID"]
       : undefined;
   const fromVite = import.meta.env?.["VITE_FIREBASE_PROJECT_ID"];
-  const candidate = (fromProcess || fromVite || "").trim();
+  const candidate = (fromApplet || fromProcess || fromVite || "").trim();
   if (!candidate) {
     throw new Error(
       "Firebase project ID is missing on the server. Set FIREBASE_PROJECT_ID or VITE_FIREBASE_PROJECT_ID.",

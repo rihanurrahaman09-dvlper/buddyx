@@ -8,7 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  addPlannerTask,
+  fetchPlannerTasksByDay,
+  patchPlannerTask,
+  removePlannerTask,
+} from "@/lib/firestore-client";
 import { sendToBuddy } from "@/lib/buddy.functions";
 import { enqueueOfflineTask } from "@/lib/offline-store";
 import { assembleDaySchedule } from "@/lib/planner.functions";
@@ -42,11 +47,7 @@ function PlannerPage() {
 
   const tasks = useQuery({
     queryKey: ["planner", day],
-    queryFn: async () => {
-      const r = await supabase.from("planner_tasks").select("*").eq("day", day).order("created_at");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchPlannerTasksByDay(day),
   });
 
   const assembleMut = useMutation({
@@ -152,11 +153,12 @@ function PlannerPage() {
               toast.success("Saved offline — will sync automatically.");
               return;
             }
-            const r = await supabase.from("planner_tasks").insert({ title: clean, day });
-            if (r.error) toast.error("Could not add task.");
-            else {
+            try {
+              await addPlannerTask({ title: clean, day });
               setManualTitle("");
               void qc.invalidateQueries({ queryKey: ["planner"] });
+            } catch {
+              toast.error("Could not add task.");
             }
           }}
         >
@@ -183,8 +185,12 @@ function PlannerPage() {
                 className="size-7 shrink-0"
                 aria-label={`${t.done ? "Reopen" : "Complete"} ${t.title}`}
                 onClick={async () => {
-                  await supabase.from("planner_tasks").update({ done: !t.done }).eq("id", t.id);
-                  void qc.invalidateQueries({ queryKey: ["planner"] });
+                  try {
+                    await patchPlannerTask(t.id, { done: !t.done });
+                    void qc.invalidateQueries({ queryKey: ["planner"] });
+                  } catch {
+                    toast.error("Could not update task.");
+                  }
                 }}
               >
                 <Check className={`size-3.5 ${t.done ? "" : "opacity-30"}`} />
@@ -202,8 +208,12 @@ function PlannerPage() {
                 className="size-7 shrink-0"
                 aria-label={`Delete task ${t.title}`}
                 onClick={async () => {
-                  await supabase.from("planner_tasks").delete().eq("id", t.id);
-                  void qc.invalidateQueries({ queryKey: ["planner"] });
+                  try {
+                    await removePlannerTask(t.id);
+                    void qc.invalidateQueries({ queryKey: ["planner"] });
+                  } catch {
+                    toast.error("Could not delete task.");
+                  }
                 }}
               >
                 <Trash2 className="size-3.5 text-destructive" />

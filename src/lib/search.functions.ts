@@ -21,7 +21,7 @@ export const smartSearchWorkspace = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data, context }) => {
-    const result = await semanticSearchWorkspace(context.supabase, context.userId, {
+    const result = await semanticSearchWorkspace(context.db, context.userId, {
       query: data.query,
       ...(data.attachment ? { attachment: data.attachment } : {}),
     });

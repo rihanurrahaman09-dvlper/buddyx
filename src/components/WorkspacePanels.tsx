@@ -3,9 +3,18 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Check, Trash2, Plus, Volume2, Download, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import { getCurrentFirebaseUser, waitForFirebaseAuth } from "@/lib/firebase-auth";
 import { getUserProfile, updateUserProfile } from "@/lib/firebase-profile";
+import {
+  addPlannerTask,
+  fetchFlashcards,
+  fetchFolders,
+  fetchLibraryItems,
+  fetchPlannerTasksByDay,
+  patchPlannerTask,
+  removeLibraryItemWithBlob,
+  removePlannerTask,
+} from "@/lib/firestore-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -36,22 +45,11 @@ export function LibraryPanel({ settings }: { settings: WorkspaceSettings }) {
   const save = useServerFn(saveLibraryItem);
   const folders = useQuery({
     queryKey: ["folders"],
-    queryFn: async () => {
-      const r = await supabase.from("folders").select("*").order("name");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: fetchFolders,
   });
   const items = useQuery({
     queryKey: ["library"],
-    queryFn: async () => {
-      const r = await supabase
-        .from("library_items")
-        .select("*")
-        .order("created_at", { ascending: false });
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchLibraryItems(),
   });
   const [selected, setSelected] = useState("all");
   const [query, setQuery] = useState("");
@@ -188,9 +186,12 @@ export function LibraryPanel({ settings }: { settings: WorkspaceSettings }) {
                   aria-label={`Delete ${i.title}`}
                   onClick={async () => {
                     if (!confirm(`Delete “${i.title}”?`)) return;
-                    const r = await supabase.from("library_items").delete().eq("id", i.id);
-                    if (r.error) toast.error("Could not delete item");
-                    else void qc.invalidateQueries({ queryKey: ["library"] });
+                    try {
+                      await removeLibraryItemWithBlob(i.id, i.local_blob_id);
+                      void qc.invalidateQueries({ queryKey: ["library"] });
+                    } catch {
+                      toast.error("Could not delete item");
+                    }
                   }}
                 >
                   <Trash2 />
@@ -297,11 +298,7 @@ export function PlannerPanel({ onAsk }: { onAsk: (text: string) => void }) {
   const [title, setTitle] = useState("");
   const tasks = useQuery({
     queryKey: ["planner", day],
-    queryFn: async () => {
-      const r = await supabase.from("planner_tasks").select("*").eq("day", day).order("created_at");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchPlannerTasksByDay(day),
   });
   return (
     <section className="space-y-4">
@@ -316,13 +313,13 @@ export function PlannerPanel({ onAsk }: { onAsk: (text: string) => void }) {
         className="flex gap-2"
         onSubmit={async (e) => {
           e.preventDefault();
-          const r = await supabase.from("planner_tasks").insert({ title: title.trim(), day });
-          if (r.error) {
+          try {
+            await addPlannerTask({ title: title.trim(), day });
+            setTitle("");
+            void qc.invalidateQueries({ queryKey: ["planner"] });
+          } catch {
             toast.error("Could not add task");
-            return;
           }
-          setTitle("");
-          void qc.invalidateQueries({ queryKey: ["planner"] });
         }}
       >
         <Input
@@ -346,12 +343,12 @@ export function PlannerPanel({ onAsk }: { onAsk: (text: string) => void }) {
             variant={t.done ? "secondary" : "outline"}
             aria-label={`${t.done ? "Reopen" : "Complete"} ${t.title}`}
             onClick={async () => {
-              const r = await supabase
-                .from("planner_tasks")
-                .update({ done: !t.done })
-                .eq("id", t.id);
-              if (r.error) toast.error("Could not update task");
-              else void qc.invalidateQueries({ queryKey: ["planner"] });
+              try {
+                await patchPlannerTask(t.id, { done: !t.done });
+                void qc.invalidateQueries({ queryKey: ["planner"] });
+              } catch {
+                toast.error("Could not update task");
+              }
             }}
           >
             <Check className={t.done ? "" : "opacity-30"} />
@@ -366,9 +363,12 @@ export function PlannerPanel({ onAsk }: { onAsk: (text: string) => void }) {
             size="icon"
             aria-label={`Delete task ${t.title}`}
             onClick={async () => {
-              const r = await supabase.from("planner_tasks").delete().eq("id", t.id);
-              if (r.error) toast.error("Could not delete task");
-              else void qc.invalidateQueries({ queryKey: ["planner"] });
+              try {
+                await removePlannerTask(t.id);
+                void qc.invalidateQueries({ queryKey: ["planner"] });
+              } catch {
+                toast.error("Could not delete task");
+              }
             }}
           >
             <Trash2 />
@@ -398,11 +398,7 @@ export function StudyPanel({ onAsk }: { onAsk: (text: string) => void }) {
   const [score, setScore] = useState(0);
   const cards = useQuery({
     queryKey: ["flashcards"],
-    queryFn: async () => {
-      const r = await supabase.from("flashcards").select("*").order("created_at");
-      if (r.error) throw r.error;
-      return r.data;
-    },
+    queryFn: () => fetchFlashcards(250),
   });
   const selected =
     cards.data?.filter((c) => c.subject.toLowerCase() === subject.toLowerCase()) ?? [];
