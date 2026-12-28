@@ -1,7 +1,13 @@
 import { createSign, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { extractBearerToken, verifyFirebaseIdToken } from "@/lib/firebase-auth.server";
-import { getFriendlyFirebaseAuthError } from "@/lib/firebase-auth";
+import {
+  clearPendingWebGoogleRedirect,
+  getFriendlyFirebaseAuthError,
+  markPendingWebGoogleRedirect,
+  readPendingWebGoogleRedirect,
+  resolveWebRedirectTargetPath,
+} from "@/lib/firebase-auth";
 
 const TEST_PROJECT_ID = "buddyx-e63c9";
 const TEST_KID = "test-kid-1";
@@ -160,5 +166,24 @@ describe("verifyFirebaseIdToken", () => {
     expect(getFriendlyFirebaseAuthError({ code: "auth/unauthorized-domain" })).toMatch(
       /Authorized domains/,
     );
+  });
+
+  it("tracks pending web Google redirect state and safely resolves internal return paths", () => {
+    clearPendingWebGoogleRedirect();
+    expect(readPendingWebGoogleRedirect()).toBeNull();
+
+    markPendingWebGoogleRedirect("/planner?view=today");
+    const pending = readPendingWebGoogleRedirect();
+    expect(pending?.nextPath).toBe("/planner?view=today");
+
+    expect(resolveWebRedirectTargetPath("", pending)).toBe("/planner?view=today");
+    expect(resolveWebRedirectTargetPath("?next=%2Fsettings", pending)).toBe("/settings");
+    expect(resolveWebRedirectTargetPath("?next=//evil.example.com", pending)).toBe("/chat");
+    expect(resolveWebRedirectTargetPath("?redirect=javascript:alert(1)", pending)).toBe("/chat");
+
+    // Expired marker clears automatically without causing a redirect loop
+    expect(readPendingWebGoogleRedirect(Date.now() + 11 * 60 * 1000)).toBeNull();
+    clearPendingWebGoogleRedirect();
+    expect(readPendingWebGoogleRedirect()).toBeNull();
   });
 });

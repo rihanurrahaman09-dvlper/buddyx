@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Check, ChevronDown, ChevronUp, Plus, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { toast } from "sonner";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -85,7 +86,7 @@ function PlannerPage() {
       }),
     onSuccess: async (res) => {
       if (!res.ok) {
-        toast.error(res.error);
+        toast.error(sanitizeUserErrorMessage(res.error, "Could not update schedule."));
         return;
       }
       setAdjustPrompt("");

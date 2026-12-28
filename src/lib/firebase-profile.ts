@@ -1,6 +1,7 @@
 import { doc, getDoc, serverTimestamp, setDoc, type Timestamp } from "firebase/firestore";
 import type { User } from "firebase/auth";
 import { getFirebaseAuth, getFirebaseDb, isFirebaseConfigured } from "./firebase";
+import { redactSecretsForLog } from "./user-messages";
 
 export enum OperationType {
   CREATE = "create",
@@ -33,27 +34,13 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
-  const currentUser =
-    typeof window !== "undefined" && isFirebaseConfigured ? getFirebaseAuth().currentUser : null;
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: currentUser?.uid ?? null,
-      email: currentUser?.email ?? null,
-      emailVerified: currentUser?.emailVerified ?? null,
-      isAnonymous: currentUser?.isAnonymous ?? null,
-      tenantId: currentUser?.tenantId ?? null,
-      providerInfo:
-        currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) ?? [],
-    },
+  const errInfo = {
+    error: redactSecretsForLog(error),
     operationType,
-    path,
+    hasPath: Boolean(path),
   };
-  console.error("Firestore Error: ", JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error("Firestore operation failed:", errInfo);
+  throw new Error("Could not complete that account action right now. Please try again.");
 }
 
 export interface UserProfileRecord {
@@ -332,7 +319,7 @@ export async function updateUserProfile(
     if (isPermissionDeniedError(error)) {
       warnMissingProfileRules(path, OperationType.UPDATE);
       throw new Error(
-        "Missing Firestore permissions to save your profile. Publish /firestore.rules in Firebase Console (buddyx-e63c9 → Firestore Database → Rules).",
+        "You do not have permission to save your profile right now. Please refresh or sign in again.",
       );
     }
     handleFirestoreError(error, OperationType.UPDATE, path);

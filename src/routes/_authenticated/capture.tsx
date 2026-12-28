@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { formatBytesCompact, formatCaptureDuration } from "@/lib/pc-capture";
 import { extractClipboardImageFile, readClipboardImageFromNavigator } from "@/lib/vision-capture";
 
@@ -427,7 +428,10 @@ function CapturePage() {
 
         {captureState.captureError && (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-            {captureState.captureError}
+            {sanitizeUserErrorMessage(
+              captureState.captureError,
+              "Could not capture media right now.",
+            )}
           </div>
         )}
 

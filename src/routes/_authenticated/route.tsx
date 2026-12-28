@@ -44,6 +44,7 @@ import {
   writeStoredFollowUps,
 } from "@/contexts/LiveVoiceContext";
 import { useDeviceMode } from "@/hooks/use-device";
+import { sanitizeInternalNextPath } from "@/lib/desktop-auth";
 import { signOutFirebase, waitForFirebaseAuth } from "@/lib/firebase-auth";
 import { getUserProfile } from "@/lib/firebase-profile";
 import {
@@ -96,6 +97,21 @@ export const Route = createFileRoute("/_authenticated")({
         return redirect({
           to: "/auth",
           search: Object.fromEntries(params.entries()) as never,
+        });
+      }
+      const normalizedSearch = rawSearch
+        ? rawSearch.startsWith("?")
+          ? rawSearch
+          : `?${rawSearch}`
+        : "";
+      const intendedPath = sanitizeInternalNextPath(
+        `${location.pathname}${normalizedSearch}`,
+        "/chat",
+      );
+      if (intendedPath !== "/chat" && intendedPath !== "/") {
+        return redirect({
+          to: "/auth",
+          search: { next: intendedPath } as never,
         });
       }
       return redirect({ to: "/auth" });

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { ArrowLeft, FileUp, FolderOpen, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { LibraryCategoryTabs, LibraryItemCard } from "@/components/LibraryItemCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -84,7 +85,7 @@ function FolderDetailPage() {
         toast.success(`Uploaded ${file.name}`);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Upload failed.");
+      toast.error(sanitizeUserErrorMessage(err, "Upload failed. Please try again."));
     } finally {
       setBusy(false);
     }

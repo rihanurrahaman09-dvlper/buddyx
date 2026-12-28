@@ -16,8 +16,11 @@ import {
   mapDesktopErrorToFriendlyMessage,
 } from "@/lib/desktop-callback-handler";
 import {
+  clearPendingWebGoogleRedirect,
   completeGoogleRedirectSignIn,
   getFriendlyFirebaseAuthError,
+  readPendingWebGoogleRedirect,
+  resolveWebRedirectTargetPath,
   signOutFirebase,
   waitForFirebaseAuth,
 } from "@/lib/firebase-auth";
@@ -52,6 +55,11 @@ function AuthCallbackPage() {
       initialTargetsRef.current = readStoredDesktopTargets();
     }
     const extracted = initialExtractedRef.current;
+    const targetNextPath = resolveWebRedirectTargetPath(
+      window.location.search,
+      readPendingWebGoogleRedirect(),
+      extracted.next || "/chat",
+    );
 
     let active = true;
     void (async () => {
@@ -74,6 +82,7 @@ function AuthCallbackPage() {
         }
 
         if (extracted.error) {
+          clearPendingWebGoogleRedirect();
           stripAuthParamsFromCurrentUrl();
           setErrorMessage(
             mapDesktopErrorToFriendlyMessage(extracted.error, extracted.errorDescription),
@@ -84,6 +93,7 @@ function AuthCallbackPage() {
         const redirectResult = await completeGoogleRedirectSignIn();
         if (!active) return;
         if (redirectResult) {
+          clearPendingWebGoogleRedirect();
           const targets = initialTargetsRef.current ?? readStoredDesktopTargets();
           if (!isElectronApp && (targets.callback || targets.redirect)) {
             if (!redirectResult.idToken && !redirectResult.oauthAccessToken) {
@@ -111,19 +121,21 @@ function AuthCallbackPage() {
             deliverDesktopAuthResult(urls);
             return;
           }
-          void navigate({ to: "/chat", replace: true });
+          void navigate({ to: targetNextPath as never, replace: true });
           return;
         }
 
         const user = await waitForFirebaseAuth();
         if (!active) return;
+        clearPendingWebGoogleRedirect();
         if (user) {
-          void navigate({ to: "/chat", replace: true });
+          void navigate({ to: targetNextPath as never, replace: true });
           return;
         }
         setErrorMessage("No active sign-in session was found. Please sign in again.");
       } catch (err) {
         if (!active) return;
+        clearPendingWebGoogleRedirect();
         setErrorMessage(getFriendlyFirebaseAuthError(err));
       }
     })();

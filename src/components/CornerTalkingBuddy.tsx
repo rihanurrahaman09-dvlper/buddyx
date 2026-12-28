@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import {
   Camera,
   ClipboardPaste,
@@ -448,7 +449,10 @@ export function CornerTalkingBuddy() {
               role="alert"
               className="mt-2 rounded-lg bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
             >
-              {voice.error || wake.error}
+              {sanitizeUserErrorMessage(
+                voice.error || wake.error,
+                "Voice is unavailable right now. Please try again.",
+              )}
             </p>
           )}
 

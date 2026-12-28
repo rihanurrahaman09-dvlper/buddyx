@@ -6,6 +6,7 @@ import type { Plugin } from "vite";
 import { WebSocket, WebSocketServer } from "ws";
 
 import type { LiveSocket } from "./src/lib/live-relay.server";
+import { redactSecretsForLog } from "./src/lib/user-messages";
 
 function liveSocket(socket: WebSocket): LiveSocket {
   return {
@@ -106,12 +107,13 @@ export function liveVoiceDev(): Plugin {
             webRes.headers.forEach((value, key) => res.setHeader(key, value));
             res.end(await webRes.text());
           } catch (err) {
+            console.error("Dev /api/buddy-chat error:", redactSecretsForLog(err));
             res.statusCode = 500;
             res.setHeader("content-type", "application/json; charset=utf-8");
             res.end(
               JSON.stringify({
                 ok: false,
-                error: err instanceof Error ? err.message : "Chat request failed",
+                error: "BuddyX could not finish this answer right now. Please try again.",
               }),
             );
           }

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Award, Lock, Music, Palette, Sparkles, Undo2, UserCheck, Volume2 } from "lucide-react";
 import { toast } from "sonner";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { BuddyAvatar } from "@/components/BuddyAvatar";
 import { BuddyLogo } from "@/components/BuddyLogo";
 import { KokoroVoiceControls } from "@/components/KokoroVoiceControls";
@@ -197,8 +198,7 @@ function SettingsPage() {
       await qc.invalidateQueries();
       toast.success("Profile & personal context saved!");
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "";
-      toast.error(/missing firestore permissions/i.test(msg) ? msg : "Could not save profile.");
+      toast.error(sanitizeUserErrorMessage(error, "Could not save profile."));
     } finally {
       setBusy(false);
     }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import ReactMarkdown from "react-markdown";
 import {
   Bell,
@@ -284,10 +285,14 @@ function AssistantChatPage() {
     },
     onSuccess: (r, payload) => {
       if (!r.ok) {
-        setChatError(r.error);
+        const cleanError = sanitizeUserErrorMessage(
+          r.error,
+          "BuddyX could not finish this answer. Your saved items are still available.",
+        );
+        setChatError(cleanError);
         setText((prev) => (prev.trim() ? prev : payload.text));
         if (payload.file && !attachment) setAttachment(payload.file);
-        toast.error(r.error);
+        toast.error(cleanError);
         return;
       }
       setChatError(null);
@@ -413,10 +418,10 @@ function AssistantChatPage() {
       void qc.invalidateQueries({ queryKey: ["flashcards"] });
     },
     onError: (err, payload) => {
-      const msg =
-        err instanceof Error && err.message.trim()
-          ? err.message
-          : "Could not reach BuddyX right now. Check connection and retry.";
+      const msg = sanitizeUserErrorMessage(
+        err,
+        "Could not reach BuddyX right now. Check connection and retry.",
+      );
       setChatError(msg);
       setText((prev) => (prev.trim() ? prev : payload.text));
       if (payload.file && !attachment) setAttachment(payload.file);
@@ -864,7 +869,7 @@ function AssistantChatPage() {
         const wavBase64 = encodePcm16WavBase64(samples, DEFAULT_VOICE_SAMPLE_RATE);
         const res = await transcribeAudioFn({ data: { audioBase64: wavBase64 } });
         if (!res.ok) {
-          toast.error(res.error || "Could not transcribe speech.");
+          toast.error(sanitizeUserErrorMessage(res.error, "Could not transcribe speech."));
           return;
         }
         const spoken = res.transcript.trim();

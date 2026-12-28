@@ -281,7 +281,8 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/timed out/i);
   });
 
-  it("preserves normal web browser signInWithGoogle popup flow", async () => {
+  it("uses Firebase redirect flow on normal top-level web browsers instead of popup and never triggers popup-blocked error", async () => {
+    window.history.replaceState({}, "", "/auth?next=%2Fplanner");
     const { Route } = await import("@/routes/auth");
     const AuthPage = Route.options.component as React.ComponentType;
     render(<AuthPage />);
@@ -289,9 +290,115 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Continue with Google/i }));
 
     await waitFor(() => {
-      expect(mockSignInWithGoogle).toHaveBeenCalledTimes(1);
+      expect(mockSignInWithGoogleRedirect).toHaveBeenCalledTimes(1);
     });
+    expect(mockSignInWithGoogle).not.toHaveBeenCalled();
+
+    const storedRaw = window.sessionStorage.getItem("buddyxbrain_web_google_redirect_pending");
+    expect(storedRaw).toBeTruthy();
+    expect(JSON.parse(storedRaw || "{}")).toMatchObject({ nextPath: "/planner" });
+  });
+
+  it("completes web Google redirect return, restores session, and returns to the exact original page", async () => {
+    window.history.replaceState({}, "", "/auth?next=%2Fplanner");
+    window.sessionStorage.setItem(
+      "buddyxbrain_web_google_redirect_pending",
+      JSON.stringify({ startedAt: Date.now(), nextPath: "/planner" }),
+    );
+    mockCompleteGoogleRedirectSignIn.mockResolvedValueOnce({
+      user: { uid: "web-u1", email: "web@example.com" },
+      idToken: "web-id-token",
+      oauthAccessToken: null,
+    });
+
+    const { Route } = await import("@/routes/auth");
+    const AuthPage = Route.options.component as React.ComponentType;
+    render(<AuthPage />);
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith({ to: "/planner", replace: true });
+    });
+    expect(window.sessionStorage.getItem("buddyxbrain_web_google_redirect_pending")).toBeNull();
     expect(mockSignInWithGoogleRedirect).not.toHaveBeenCalled();
-    expect(mockNavigate).toHaveBeenCalledWith({ to: "/chat", replace: true });
+  });
+
+  it("handles web redirect cancellation and unauthorized-domain errors cleanly without redirect loops", async () => {
+    window.sessionStorage.setItem(
+      "buddyxbrain_web_google_redirect_pending",
+      JSON.stringify({ startedAt: Date.now(), nextPath: "/settings" }),
+    );
+    mockCompleteGoogleRedirectSignIn.mockResolvedValueOnce(null);
+
+    const { Route } = await import("@/routes/auth");
+    const AuthPage = Route.options.component as React.ComponentType;
+    render(<AuthPage />);
+
+    expect(
+      await screen.findByText(/Google sign-in was cancelled before completing\./i),
+    ).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("buddyxbrain_web_google_redirect_pending")).toBeNull();
+    expect(mockSignInWithGoogleRedirect).not.toHaveBeenCalled();
+    cleanup();
+
+    mockCompleteGoogleRedirectSignIn.mockRejectedValueOnce({ code: "auth/unauthorized-domain" });
+    render(<AuthPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Authorized domains/i);
+    expect(mockSignInWithGoogleRedirect).not.toHaveBeenCalled();
+  });
+
+  it("uses popup safely only inside embedded preview iframes where Google blocks iframe redirects", async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, "top");
+    Object.defineProperty(window, "top", {
+      configurable: true,
+      value: {},
+    });
+
+    try {
+      const { Route } = await import("@/routes/auth");
+      const AuthPage = Route.options.component as React.ComponentType;
+      render(<AuthPage />);
+
+      fireEvent.click(await screen.findByRole("button", { name: /Continue with Google/i }));
+
+      await waitFor(() => {
+        expect(mockSignInWithGoogle).toHaveBeenCalledTimes(1);
+      });
+      expect(mockSignInWithGoogleRedirect).not.toHaveBeenCalled();
+      expect(mockNavigate).toHaveBeenCalledWith({ to: "/chat", replace: true });
+    } finally {
+      if (topDescriptor) {
+        Object.defineProperty(window, "top", topDescriptor);
+      }
+    }
+  });
+
+  it("deduplicates concurrent loopback and buddyxbrain:// callback deliveries without raising a false replay error", async () => {
+    let resolveSignIn: ((value: { uid: string; email: string }) => void) | undefined;
+    mockSignInWithGoogleCredential.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSignIn = resolve;
+        }),
+    );
+
+    const pending = createPendingDesktopAuthState({ nowMs: 10_000, ttlMs: 60_000 });
+    const loopbackPromise = completeElectronDesktopCallback(
+      `http://127.0.0.1:43821/callback?id_token=gid.concurrent&state=${pending.state}&next=%2Fchat`,
+      "",
+      { nowMs: 11_000, stripCurrentUrl: false },
+    );
+    const deepLinkPromise = completeElectronDesktopCallback(
+      `buddyxbrain://auth#id_token=gid.concurrent&state=${pending.state}&next=%2Fchat`,
+      "",
+      { nowMs: 11_050, stripCurrentUrl: false },
+    );
+
+    resolveSignIn?.({ uid: "firebase-uid-desktop", email: "desktop@example.com" });
+    const [firstResult, secondResult] = await Promise.all([loopbackPromise, deepLinkPromise]);
+
+    expect(firstResult).toEqual({ status: "authenticated", nextPath: "/chat" });
+    expect(secondResult).toEqual({ status: "ignored", reason: "already_completed" });
+    expect(mockSignInWithGoogleCredential).toHaveBeenCalledTimes(1);
   });
 });

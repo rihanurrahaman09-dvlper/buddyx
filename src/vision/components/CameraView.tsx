@@ -105,8 +105,8 @@ export function CameraView({
           )}
           {modelHealth.embedder === "unavailable" && (
             <div className="absolute bottom-3 left-3 max-w-sm rounded-lg border border-amber-500/45 bg-background/90 px-2.5 py-1.5 text-[11px] text-amber-300">
-              Face detector active, but recognition model failed to load (MODEL_UNAVAILABLE).
-              Matching is paused safely.
+              Face detector active, but the recognition model is currently unavailable. Matching is
+              paused safely.
             </div>
           )}
         </div>

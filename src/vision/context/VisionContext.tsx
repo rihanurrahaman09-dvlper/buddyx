@@ -10,6 +10,7 @@ import {
 } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import { getFirebaseAuth } from "@/lib/firebase";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { waitForFirebaseAuth } from "@/lib/firebase-auth";
 import type { FaceStorageAdapter, FaceStorageStatus } from "../adapters/FaceStorageAdapter";
 import { ElectronFaceStorageAdapter } from "../adapters/ElectronFaceStorageAdapter";
@@ -392,9 +393,7 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
         if (!active || userIdRef.current !== uid) return;
         hydratedUserIdRef.current = null;
         setStorageError(
-          err instanceof Error
-            ? err.message
-            : "Could not load saved face profiles from this browser.",
+          sanitizeUserErrorMessage(err, "Could not load saved face profiles from this browser."),
         );
       } finally {
         if (active) setStorageHydrated(true);
@@ -796,9 +795,7 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
                           })
                           .catch((err) => {
                             setStorageError(
-                              err instanceof Error
-                                ? err.message
-                                : "Could not persist learned face sample.",
+                              sanitizeUserErrorMessage(err, "Could not save learned face sample."),
                             );
                             setStorageStatus(storage.getStorageStatus());
                           })
@@ -900,17 +897,19 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
     if (epochRef.current !== startEpoch) return false;
 
     if (!detStatus.detectorReady) {
+      const cleanDetectorErr = sanitizeUserErrorMessage(
+        detStatus.error,
+        "Face detector could not start in this browser.",
+      );
       setModelHealth({
         detector: "unavailable",
         landmarker: "unavailable",
         embedder: "idle",
-        detectorMessage:
-          detStatus.error ?? "MediaPipe FaceDetector failed to initialize in this environment.",
+        detectorMessage: cleanDetectorErr,
       });
       camera.reportError({
         code: "WASM_INIT_FAILED",
         message: "Camera detection unavailable: face detector failed to initialize.",
-        ...(detStatus.error ? { detail: detStatus.error } : {}),
       });
       return false;
     }
@@ -930,7 +929,10 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
           embedder: res.ok ? "ready" : "unavailable",
         };
         if (res.error) {
-          next.embedderMessage = res.error;
+          next.embedderMessage = sanitizeUserErrorMessage(
+            res.error,
+            "Face recognition model could not be loaded right now.",
+          );
         }
         return next;
       });
@@ -1029,8 +1031,10 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
           detector: "unavailable",
           landmarker: "unavailable",
           embedder: "idle",
-          detectorMessage:
-            detStatus.error ?? "Face detector failed to initialize in this environment.",
+          detectorMessage: sanitizeUserErrorMessage(
+            detStatus.error,
+            "Face detector could not start in this browser.",
+          ),
         });
         return;
       }
@@ -1049,7 +1053,10 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
             embedder: res.ok ? "ready" : "unavailable",
           };
           if (res.error) {
-            next.embedderMessage = res.error;
+            next.embedderMessage = sanitizeUserErrorMessage(
+              res.error,
+              "Face recognition model could not be loaded right now.",
+            );
           }
           return next;
         });
@@ -1254,7 +1261,7 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
         tracking.invalidateAllMatches();
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Could not save enrolled person.";
+        const msg = sanitizeUserErrorMessage(err, "Could not save enrolled person.");
         setStorageStatus(storage.getStorageStatus());
         setStorageError(msg);
         return {
@@ -1381,7 +1388,7 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
         }
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Could not save owner profile.";
+        const msg = sanitizeUserErrorMessage(err, "Could not save owner profile.");
         setStorageStatus(storage.getStorageStatus());
         setStorageError(msg);
         return {

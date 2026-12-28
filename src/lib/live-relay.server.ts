@@ -1,6 +1,7 @@
 import { Modality, Type, type FunctionDeclaration, type LiveServerMessage } from "@google/genai";
 import { z } from "zod";
 import { authorizeVoiceSession } from "./live-auth.server";
+import { redactSecretsForLog } from "./user-messages";
 import { CO_FOUNDER_NAME, FOUNDER_NAME, isCreatorAccount } from "./founder";
 import { classifyLearningScope } from "./knowledge-scope";
 import { buildLanguageDirective } from "./language";
@@ -2069,12 +2070,15 @@ export function bindLiveConnection(
         execution.waitUntil(
           startSession(event.token, event.tz, topicId, recentTurns).catch((error) => {
             if (!closing) {
-              const msg =
-                error instanceof Error && error.message.includes("GEMINI_API_KEY is missing")
-                  ? "Gemini API key is not set yet. Check Settings > Secrets."
-                  : error instanceof Error
-                    ? error.message
-                    : "Voice startup failed";
+              const rawMsg = error instanceof Error ? error.message : String(error);
+              console.error("Voice startup failed:", redactSecretsForLog(rawMsg));
+              const msg = /GEMINI_API_KEY is missing/i.test(rawMsg)
+                ? "Voice service is not configured yet. Please try again later."
+                : /sign in|unauthorized|token|expired/i.test(rawMsg)
+                  ? "Your session expired. Please sign in again."
+                  : /rate.?limit|quota|429/i.test(rawMsg)
+                    ? "Voice is busy right now. Please wait a moment and try again."
+                    : "Voice could not start right now. Please try again.";
               emit({ type: "app.error", error: { message: msg } });
             }
             stop();

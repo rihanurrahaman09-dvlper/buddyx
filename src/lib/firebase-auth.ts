@@ -16,8 +16,85 @@ import {
 } from "firebase/auth";
 import { getFirebaseAuth, isFirebaseConfigured } from "./firebase";
 import { ensureUserProfile } from "./firebase-profile";
+import { sanitizeInternalNextPath } from "./desktop-auth";
+import { sanitizeUserErrorMessage } from "./user-messages";
 
 let initialAuthPromise: Promise<User | null> | null = null;
+
+export const WEB_GOOGLE_REDIRECT_PENDING_KEY = "buddyxbrain_web_google_redirect_pending";
+export const WEB_GOOGLE_REDIRECT_TTL_MS = 10 * 60 * 1000;
+
+export interface PendingWebGoogleRedirect {
+  startedAt: number;
+  nextPath: string;
+}
+
+export function isEmbeddedFrame(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function markPendingWebGoogleRedirect(nextPath?: string | null): void {
+  if (typeof window === "undefined") return;
+  const payload: PendingWebGoogleRedirect = {
+    startedAt: Date.now(),
+    nextPath: sanitizeInternalNextPath(nextPath, "/chat"),
+  };
+  try {
+    window.sessionStorage.setItem(WEB_GOOGLE_REDIRECT_PENDING_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readPendingWebGoogleRedirect(nowMs = Date.now()): PendingWebGoogleRedirect | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(WEB_GOOGLE_REDIRECT_PENDING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingWebGoogleRedirect>;
+    const startedAt = typeof parsed.startedAt === "number" ? parsed.startedAt : 0;
+    if (!startedAt || nowMs - startedAt > WEB_GOOGLE_REDIRECT_TTL_MS) {
+      window.sessionStorage.removeItem(WEB_GOOGLE_REDIRECT_PENDING_KEY);
+      return null;
+    }
+    return {
+      startedAt,
+      nextPath: sanitizeInternalNextPath(parsed.nextPath, "/chat"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingWebGoogleRedirect(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(WEB_GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveWebRedirectTargetPath(
+  search: string,
+  pendingRedirect: PendingWebGoogleRedirect | null = readPendingWebGoogleRedirect(),
+  fallback = "/chat",
+): string {
+  const params = new URLSearchParams(search.replace(/^\?/, ""));
+  const explicit = params.get("next") || params.get("redirect");
+  if (explicit) {
+    return sanitizeInternalNextPath(explicit, fallback);
+  }
+  if (pendingRedirect?.nextPath) {
+    return sanitizeInternalNextPath(pendingRedirect.nextPath, fallback);
+  }
+  return sanitizeInternalNextPath(fallback, "/chat");
+}
 
 export interface GoogleSignInWithTokensResult {
   user: User;
@@ -85,9 +162,7 @@ export function getFriendlyFirebaseAuthError(error: unknown): string {
     case "auth/operation-not-allowed":
       return "This sign-in method is not enabled in Firebase Authentication.";
     default:
-      return error instanceof Error && error.message
-        ? error.message
-        : "Authentication failed. Please try again.";
+      return sanitizeUserErrorMessage(error, "Authentication failed. Please try again.");
   }
 }
 
@@ -196,12 +271,20 @@ export async function completeGoogleRedirectSignIn(): Promise<GoogleSignInWithTo
   if (typeof window === "undefined" || !isFirebaseConfigured) return null;
   if (!redirectResultPromise) {
     redirectResultPromise = (async () => {
-      const auth = getFirebaseAuth();
-      const credential = await getRedirectResult(auth);
-      if (!credential) return null;
-      const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
-      await ensureUserProfile(credential.user);
-      return { user: credential.user, idToken, oauthAccessToken };
+      try {
+        const auth = getFirebaseAuth();
+        const credential = await getRedirectResult(auth);
+        if (!credential) {
+          redirectResultPromise = null;
+          return null;
+        }
+        const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
+        await ensureUserProfile(credential.user);
+        return { user: credential.user, idToken, oauthAccessToken };
+      } catch (error) {
+        redirectResultPromise = null;
+        throw error;
+      }
     })();
   }
   return redirectResultPromise;
@@ -229,6 +312,8 @@ export async function sendPasswordReset(email: string): Promise<void> {
 }
 
 export async function signOutFirebase(): Promise<void> {
+  redirectResultPromise = null;
+  clearPendingWebGoogleRedirect();
   if (typeof window === "undefined" || !isFirebaseConfigured) return;
   const auth = getFirebaseAuth();
   await signOut(auth);

@@ -12,6 +12,9 @@ function isDevOrDynamicPath(url) {
   return (
     p.startsWith("/_serverFn") ||
     p.startsWith("/api/") ||
+    p.startsWith("/__/auth/") ||
+    p === "/auth" ||
+    p.startsWith("/auth/") ||
     p.startsWith("/node_modules/") ||
     p.startsWith("/@vite/") ||
     p.startsWith("/@fs/") ||

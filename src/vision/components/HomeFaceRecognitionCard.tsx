@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import {
   AlertTriangle,
   Camera,
@@ -143,7 +144,12 @@ export function HomeFaceRecognitionCard() {
           className="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-400" />
-          <span>{vision.storageError}</span>
+          <span>
+            {sanitizeUserErrorMessage(
+              vision.storageError,
+              "Could not save or load face profiles in this browser.",
+            )}
+          </span>
         </div>
       )}
 

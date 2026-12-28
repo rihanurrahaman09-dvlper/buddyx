@@ -13,6 +13,7 @@ import {
   getFriendlyFirebaseAuthError,
   signInWithGoogleCredential,
 } from "./firebase-auth";
+import { sanitizeUserErrorMessage } from "./user-messages";
 
 export interface DesktopHandoffUrls {
   deepLinkUrl: string;
@@ -104,9 +105,16 @@ export function mapDesktopErrorToFriendlyMessage(
     case "timeout":
       return "Google sign-in timed out before returning to BuddyX. Please try again.";
     default:
-      return description?.trim() || "Google sign-in could not be completed. Please try again.";
+      return description?.trim()
+        ? sanitizeUserErrorMessage(
+            description,
+            "Google sign-in could not be completed. Please try again.",
+          )
+        : "Google sign-in could not be completed. Please try again.";
   }
 }
+
+const inFlightStateCompletions = new Map<string, Promise<DesktopCallbackCompletionResult>>();
 
 export async function completeElectronDesktopCallback(
   urlOrSearch: string,
@@ -121,70 +129,99 @@ export async function completeElectronDesktopCallback(
     return { status: "ignored" };
   }
 
-  try {
-    if (extracted.error) {
-      if (extracted.state) {
-        const stateCheck = validateAndConsumeDesktopAuthState(extracted.state, {
-          nowMs: options?.nowMs,
-        });
-        if (!stateCheck.valid && stateCheck.reason === "replayed" && getCurrentFirebaseUser()) {
-          return { status: "ignored", reason: "already_completed" };
-        }
-        if (!stateCheck.valid && stateCheck.reason === "mismatch") {
-          return {
-            status: "error",
-            reason: stateCheck.reason,
-            message: stateCheck.message,
-          };
-        }
+  const stateKey = extracted.state?.trim() || null;
+  if (stateKey) {
+    const existing = inFlightStateCompletions.get(stateKey);
+    if (existing) {
+      const prior = await existing;
+      if (options?.stripCurrentUrl !== false) {
+        stripAuthParamsFromCurrentUrl();
       }
-      return {
-        status: "error",
-        reason: extracted.error,
-        message: mapDesktopErrorToFriendlyMessage(extracted.error, extracted.errorDescription),
-      };
-    }
-
-    const stateCheck = validateAndConsumeDesktopAuthState(extracted.state, {
-      nowMs: options?.nowMs,
-    });
-    if (!stateCheck.valid) {
-      if (stateCheck.reason === "replayed" && getCurrentFirebaseUser()) {
+      if (prior.status === "authenticated") {
         return { status: "ignored", reason: "already_completed" };
       }
+      return prior;
+    }
+  }
+
+  const runCompletion = async (): Promise<DesktopCallbackCompletionResult> => {
+    try {
+      if (extracted.error) {
+        if (extracted.state) {
+          const stateCheck = validateAndConsumeDesktopAuthState(extracted.state, {
+            nowMs: options?.nowMs,
+          });
+          if (!stateCheck.valid && stateCheck.reason === "replayed" && getCurrentFirebaseUser()) {
+            return { status: "ignored", reason: "already_completed" };
+          }
+          if (!stateCheck.valid && stateCheck.reason === "mismatch") {
+            return {
+              status: "error",
+              reason: stateCheck.reason,
+              message: stateCheck.message,
+            };
+          }
+        }
+        return {
+          status: "error",
+          reason: extracted.error,
+          message: mapDesktopErrorToFriendlyMessage(extracted.error, extracted.errorDescription),
+        };
+      }
+
+      const stateCheck = validateAndConsumeDesktopAuthState(extracted.state, {
+        nowMs: options?.nowMs,
+      });
+      if (!stateCheck.valid) {
+        if (stateCheck.reason === "replayed" && getCurrentFirebaseUser()) {
+          return { status: "ignored", reason: "already_completed" };
+        }
+        return {
+          status: "error",
+          reason: stateCheck.reason,
+          message: stateCheck.message,
+        };
+      }
+
+      if (!extracted.idToken && !extracted.oauthAccessToken) {
+        return {
+          status: "error",
+          reason: "missing_credential",
+          message: "Google sign-in did not return a valid OAuth credential. Please try again.",
+        };
+      }
+
+      await signInWithGoogleCredential({
+        idToken: extracted.idToken,
+        accessToken: extracted.oauthAccessToken,
+      });
+
+      return {
+        status: "authenticated",
+        nextPath: sanitizeInternalNextPath(extracted.next, "/chat"),
+      };
+    } catch (error) {
       return {
         status: "error",
-        reason: stateCheck.reason,
-        message: stateCheck.message,
+        reason: "firebase_credential_failed",
+        message: getFriendlyFirebaseAuthError(error),
       };
+    } finally {
+      if (options?.stripCurrentUrl !== false) {
+        stripAuthParamsFromCurrentUrl();
+      }
     }
+  };
 
-    if (!extracted.idToken && !extracted.oauthAccessToken) {
-      return {
-        status: "error",
-        reason: "missing_credential",
-        message: "Google sign-in did not return a valid OAuth credential. Please try again.",
-      };
-    }
-
-    await signInWithGoogleCredential({
-      idToken: extracted.idToken,
-      accessToken: extracted.oauthAccessToken,
-    });
-
-    return {
-      status: "authenticated",
-      nextPath: sanitizeInternalNextPath(extracted.next, "/chat"),
-    };
-  } catch (error) {
-    return {
-      status: "error",
-      reason: "firebase_credential_failed",
-      message: getFriendlyFirebaseAuthError(error),
-    };
+  const completionPromise = runCompletion();
+  if (stateKey) {
+    inFlightStateCompletions.set(stateKey, completionPromise);
+  }
+  try {
+    return await completionPromise;
   } finally {
-    if (options?.stripCurrentUrl !== false) {
-      stripAuthParamsFromCurrentUrl();
+    if (stateKey && inFlightStateCompletions.get(stateKey) === completionPromise) {
+      inFlightStateCompletions.delete(stateKey);
     }
   }
 }

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { onAuthStateChanged, type User } from "firebase/auth";
 import { getFirebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
 import { ensureUserProfile } from "@/lib/firebase-profile";
+import { sanitizeUserErrorMessage, redactSecretsForLog } from "@/lib/user-messages";
 
 interface FirebaseAuthContextValue {
   user: User | null;
@@ -25,9 +26,7 @@ export function FirebaseAuthProvider({ children }: { children: ReactNode }) {
       setUser(null);
       setAuthReady(true);
       setError(
-        isFirebaseConfigured
-          ? null
-          : "Firebase is not configured. Add VITE_FIREBASE_* variables to your environment.",
+        isFirebaseConfigured ? null : "Sign-in is temporarily unavailable. Please try again later.",
       );
       return;
     }
@@ -48,7 +47,8 @@ export function FirebaseAuthProvider({ children }: { children: ReactNode }) {
       (err) => {
         setUser(null);
         setAuthReady(true);
-        setError(err instanceof Error ? err.message : "Authentication listener failed.");
+        console.error("Firebase auth listener error:", redactSecretsForLog(err));
+        setError(sanitizeUserErrorMessage(err, "Sign-in could not be verified right now."));
       },
     );
 

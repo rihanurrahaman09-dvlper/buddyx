@@ -7,8 +7,13 @@ import { Label } from "@/components/ui/label";
 import { BuddyLogo } from "@/components/BuddyLogo";
 import { CO_FOUNDER_NAME, PUBLIC_FOUNDER_LABEL } from "@/lib/founder";
 import {
+  clearPendingWebGoogleRedirect,
   completeGoogleRedirectSignIn,
   getFriendlyFirebaseAuthError,
+  isEmbeddedFrame,
+  markPendingWebGoogleRedirect,
+  readPendingWebGoogleRedirect,
+  resolveWebRedirectTargetPath,
   sendPasswordReset,
   signInWithEmail,
   signInWithGoogle,
@@ -177,6 +182,17 @@ function AuthPage() {
       );
     const forceAccountSelect = shouldForceAccountSelect(window.location.search);
 
+    const pendingWebRedirect = readPendingWebGoogleRedirect();
+    const targetNextPath = resolveWebRedirectTargetPath(
+      window.location.search,
+      pendingWebRedirect,
+      "/chat",
+    );
+
+    if (!isElectronApp && !isDesktopExternalHandoff && pendingWebRedirect) {
+      setGoogleBusy(true);
+    }
+
     let active = true;
     void (async () => {
       if (isElectronApp) {
@@ -206,12 +222,14 @@ function AuthPage() {
         const currentUser = await waitForFirebaseAuth();
         if (!active) return;
         if (currentUser) {
-          void navigate({ to: "/chat", replace: true });
+          void navigate({ to: targetNextPath as never, replace: true });
         }
         return;
       }
 
       if (extracted.error) {
+        clearPendingWebGoogleRedirect();
+        setGoogleBusy(false);
         const friendly = mapDesktopErrorToFriendlyMessage(
           extracted.error,
           extracted.errorDescription,
@@ -225,11 +243,13 @@ function AuthPage() {
         const redirectResult = await completeGoogleRedirectSignIn();
         if (!active) return;
         if (redirectResult) {
+          clearPendingWebGoogleRedirect();
           const activeTargets = initialTargetsRef.current ?? readStoredDesktopTargets();
           if (activeTargets.callback || activeTargets.redirect) {
             if (!redirectResult.idToken && !redirectResult.oauthAccessToken) {
               const missingCredMsg =
                 "Google sign-in did not return an OAuth credential for BuddyX Desktop. Please try again.";
+              setGoogleBusy(false);
               setDesktopStatusError(missingCredMsg);
               toast.error(missingCredMsg);
               return;
@@ -253,6 +273,7 @@ function AuthPage() {
             }
             await signOutFirebase().catch(() => {});
             if (!active) return;
+            setGoogleBusy(false);
             setDesktopHandoff({
               deepLinkUrl: handoffUrls.deepLinkUrl,
               localCallbackUrl: handoffUrls.localCallbackUrl,
@@ -261,15 +282,21 @@ function AuthPage() {
             deliverDesktopAuthResult(handoffUrls);
             return;
           }
-          void navigate({ to: "/chat", replace: true });
+          setGoogleBusy(false);
+          toast.success("Signed in with Google");
+          void navigate({ to: targetNextPath as never, replace: true });
           return;
         }
       } catch (error) {
         if (!active) return;
+        clearPendingWebGoogleRedirect();
+        setGoogleBusy(false);
         const friendly = getFriendlyFirebaseAuthError(error);
         setDesktopStatusError(friendly);
         toast.error(friendly);
-        stripAuthParamsFromCurrentUrl();
+        if (isDesktopExternalHandoff) {
+          stripAuthParamsFromCurrentUrl();
+        }
         return;
       }
 
@@ -308,8 +335,14 @@ function AuthPage() {
 
       const currentUser = await waitForFirebaseAuth();
       if (!active) return;
+      clearPendingWebGoogleRedirect();
+      setGoogleBusy(false);
       if (currentUser) {
-        void navigate({ to: "/chat", replace: true });
+        void navigate({ to: targetNextPath as never, replace: true });
+        return;
+      }
+      if (pendingWebRedirect) {
+        setDesktopStatusError("Google sign-in was cancelled before completing.");
       }
     })();
 
@@ -322,6 +355,9 @@ function AuthPage() {
     e.preventDefault();
     setBusy(true);
     setDesktopStatusError(null);
+    const targetNextPath = resolveWebRedirectTargetPath(
+      typeof window !== "undefined" ? window.location.search : "",
+    );
     try {
       if (mode === "reset") {
         await sendPasswordReset(email);
@@ -336,10 +372,12 @@ function AuthPage() {
         } else {
           toast.success("Account created!");
         }
-        void navigate({ to: "/chat", replace: true });
+        clearPendingWebGoogleRedirect();
+        void navigate({ to: targetNextPath as never, replace: true });
       } else {
         await signInWithEmail(email, password);
-        void navigate({ to: "/chat", replace: true });
+        clearPendingWebGoogleRedirect();
+        void navigate({ to: targetNextPath as never, replace: true });
       }
     } catch (error) {
       toast.error(getFriendlyFirebaseAuthError(error));
@@ -405,12 +443,38 @@ function AuthPage() {
       return;
     }
 
+    const targetNextPath = resolveWebRedirectTargetPath(window.location.search);
+
+    if (isEmbeddedFrame()) {
+      try {
+        await signInWithGoogle();
+        clearPendingWebGoogleRedirect();
+        void navigate({ to: targetNextPath as never, replace: true });
+      } catch (error) {
+        const code =
+          error && typeof error === "object" && "code" in error
+            ? String((error as { code?: unknown }).code)
+            : "";
+        const friendly =
+          code === "auth/popup-blocked"
+            ? "This embedded preview blocked the sign-in window. Please open BuddyX in a full browser tab to sign in with Google."
+            : getFriendlyFirebaseAuthError(error);
+        setDesktopStatusError(friendly);
+        toast.error(friendly);
+      } finally {
+        setGoogleBusy(false);
+      }
+      return;
+    }
+
+    markPendingWebGoogleRedirect(targetNextPath);
     try {
-      await signInWithGoogle();
-      void navigate({ to: "/chat", replace: true });
+      await signInWithGoogleRedirect();
     } catch (error) {
-      toast.error(getFriendlyFirebaseAuthError(error));
-    } finally {
+      clearPendingWebGoogleRedirect();
+      const friendly = getFriendlyFirebaseAuthError(error);
+      setDesktopStatusError(friendly);
+      toast.error(friendly);
       setGoogleBusy(false);
     }
   }

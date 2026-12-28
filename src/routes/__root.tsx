@@ -23,6 +23,7 @@ import { FirebaseAuthProvider } from "@/contexts/FirebaseAuthContext";
 import { LiveVoiceProvider } from "@/contexts/LiveVoiceContext";
 import { VisionProvider } from "@/vision";
 import { getFirebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { applyThemeMood, readStoredThemeMood } from "@/lib/theme";
 import {
   captureDesktopAuthParams,
@@ -61,10 +62,10 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
   }, [error]);
 
-  const message =
-    error instanceof Error && error.message
-      ? error.message
-      : "Something went wrong on our end. You can try refreshing or head back home.";
+  const message = sanitizeUserErrorMessage(
+    error,
+    "Something went wrong on our end. You can try refreshing or head back home.",
+  );
 
   return (
     <main

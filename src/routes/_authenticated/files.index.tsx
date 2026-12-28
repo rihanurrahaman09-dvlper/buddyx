@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import {
   ChevronDown,
   ChevronRight,
@@ -117,7 +118,7 @@ function FilesOverviewPage() {
         toast.success(`Uploaded ${file.name} to ${folderName}`);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not upload file to library.");
+      toast.error(sanitizeUserErrorMessage(err, "Could not upload file to library."));
     } finally {
       setBusy(false);
     }

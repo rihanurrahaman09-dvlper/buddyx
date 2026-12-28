@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createBargeInMonitor } from "@/lib/voice-loop";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { clampVoiceTuning, resolveLiveAudioFilterConfig } from "@/lib/voice-tts";
 import {
   createSpeechSegmentDetector,
@@ -987,7 +988,7 @@ function createLiveVoice(options: LiveOptions) {
         release();
       };
     } catch (error) {
-      fail(error instanceof Error ? error.message : "Microphone startup failed");
+      fail(sanitizeUserErrorMessage(error, "Microphone could not start. Please try again."));
     }
   }
 

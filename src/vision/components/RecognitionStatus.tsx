@@ -1,4 +1,5 @@
 import { Activity, Bug, MessageSquareHeart, X } from "lucide-react";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import { Button } from "@/components/ui/button";
 import type { TrackedFace } from "../types/face.types";
 import type { GreetingEvent, OwnerVerificationState } from "../types/person.types";
@@ -79,8 +80,22 @@ export function RecognitionStatus({
 
       {(modelHealth.detectorMessage || modelHealth.embedderMessage) && (
         <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
-          {modelHealth.detectorMessage && <p>{modelHealth.detectorMessage}</p>}
-          {modelHealth.embedderMessage && <p>{modelHealth.embedderMessage}</p>}
+          {modelHealth.detectorMessage && (
+            <p>
+              {sanitizeUserErrorMessage(
+                modelHealth.detectorMessage,
+                "Face detector is currently unavailable.",
+              )}
+            </p>
+          )}
+          {modelHealth.embedderMessage && (
+            <p>
+              {sanitizeUserErrorMessage(
+                modelHealth.embedderMessage,
+                "Face recognition model is currently unavailable.",
+              )}
+            </p>
+          )}
         </div>
       )}
 

@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronUp, Copy, Home, RefreshCw } from "lucide-react";
 
 import { reportLovableError } from "@/lib/lovable-error-reporting";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 
 export interface ErrorFallbackContext {
   error: Error;
@@ -38,11 +39,7 @@ function normalizeError(value: unknown): Error {
     if (typeof maybeMessage === "string" && maybeMessage.trim().length > 0) {
       return new Error(maybeMessage);
     }
-    try {
-      return new Error(JSON.stringify(value));
-    } catch {
-      return new Error("An unexpected rendering error occurred.");
-    }
+    return new Error("An unexpected rendering error occurred.");
   }
   return new Error("An unexpected rendering error occurred.");
 }
@@ -197,7 +194,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
               Error message
             </p>
-            <p className="mt-1 break-words font-mono text-sm text-foreground">{error.message}</p>
+            <p className="mt-1 break-words font-mono text-sm text-foreground">
+              {sanitizeUserErrorMessage(
+                error.message,
+                "An unexpected error occurred. Please try reloading the page.",
+              )}
+            </p>
           </div>
 
           <div className="mt-6 flex flex-wrap items-center gap-2.5">

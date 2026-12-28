@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { sanitizeUserErrorMessage } from "@/lib/user-messages";
 import {
   Camera,
   ClipboardPaste,
@@ -467,7 +468,10 @@ export function AssistantVoice({
       )}
       {(voice.error || wake.error) && (
         <p role="alert" className="max-w-lg text-xs text-destructive">
-          {voice.error || wake.error}
+          {sanitizeUserErrorMessage(
+            voice.error || wake.error,
+            "Voice is unavailable right now. Please try again.",
+          )}
         </p>
       )}
       {usage !== null && (

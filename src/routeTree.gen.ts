@@ -13,13 +13,14 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AuthenticatedBrainRouteImport } from './routes/_authenticated/brain'
-import { Route as AuthenticatedBrowserRouteImport } from './routes/_authenticated/browser'
 import { Route as AuthenticatedCalendarRouteImport } from './routes/_authenticated/calendar'
 import { Route as AuthenticatedCaptureRouteImport } from './routes/_authenticated/capture'
 import { Route as AuthenticatedChatRouteImport } from './routes/_authenticated/chat'
 import { Route as AuthenticatedFocusRouteImport } from './routes/_authenticated/focus'
+import { Route as AuthenticatedGamesRouteImport } from './routes/_authenticated/games'
 import { Route as AuthenticatedPlannerRouteImport } from './routes/_authenticated/planner'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
+import { Route as AuthenticatedVisionRouteImport } from './routes/_authenticated/vision'
 import { Route as AuthCallbackRouteImport } from './routes/auth_.callback'
 import { Route as AuthenticatedFilesIndexRouteImport } from './routes/_authenticated/files.index'
 import { Route as AuthenticatedFilesFolderIdRouteImport } from './routes/_authenticated/files.$folderId'
@@ -43,11 +44,6 @@ const AuthenticatedBrainRoute = AuthenticatedBrainRouteImport.update({
   path: '/brain',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedBrowserRoute = AuthenticatedBrowserRouteImport.update({
-  id: '/browser',
-  path: '/browser',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
 const AuthenticatedCalendarRoute = AuthenticatedCalendarRouteImport.update({
   id: '/calendar',
   path: '/calendar',
@@ -68,6 +64,11 @@ const AuthenticatedFocusRoute = AuthenticatedFocusRouteImport.update({
   path: '/focus',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedGamesRoute = AuthenticatedGamesRouteImport.update({
+  id: '/games',
+  path: '/games',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedPlannerRoute = AuthenticatedPlannerRouteImport.update({
   id: '/planner',
   path: '/planner',
@@ -76,6 +77,11 @@ const AuthenticatedPlannerRoute = AuthenticatedPlannerRouteImport.update({
 const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedVisionRoute = AuthenticatedVisionRouteImport.update({
+  id: '/vision',
+  path: '/vision',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthCallbackRoute = AuthCallbackRouteImport.update({
@@ -99,13 +105,14 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
   '/brain': typeof AuthenticatedBrainRoute
-  '/browser': typeof AuthenticatedBrowserRoute
   '/calendar': typeof AuthenticatedCalendarRoute
   '/capture': typeof AuthenticatedCaptureRoute
   '/chat': typeof AuthenticatedChatRoute
   '/focus': typeof AuthenticatedFocusRoute
+  '/games': typeof AuthenticatedGamesRoute
   '/planner': typeof AuthenticatedPlannerRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/vision': typeof AuthenticatedVisionRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/files/$folderId': typeof AuthenticatedFilesFolderIdRoute
   '/files/': typeof AuthenticatedFilesIndexRoute
@@ -114,13 +121,14 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
   '/brain': typeof AuthenticatedBrainRoute
-  '/browser': typeof AuthenticatedBrowserRoute
   '/calendar': typeof AuthenticatedCalendarRoute
   '/capture': typeof AuthenticatedCaptureRoute
   '/chat': typeof AuthenticatedChatRoute
   '/focus': typeof AuthenticatedFocusRoute
+  '/games': typeof AuthenticatedGamesRoute
   '/planner': typeof AuthenticatedPlannerRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/vision': typeof AuthenticatedVisionRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/files/$folderId': typeof AuthenticatedFilesFolderIdRoute
   '/files': typeof AuthenticatedFilesIndexRoute
@@ -131,13 +139,14 @@ export interface FileRoutesById {
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/auth': typeof AuthRoute
   '/_authenticated/brain': typeof AuthenticatedBrainRoute
-  '/_authenticated/browser': typeof AuthenticatedBrowserRoute
   '/_authenticated/calendar': typeof AuthenticatedCalendarRoute
   '/_authenticated/capture': typeof AuthenticatedCaptureRoute
   '/_authenticated/chat': typeof AuthenticatedChatRoute
   '/_authenticated/focus': typeof AuthenticatedFocusRoute
+  '/_authenticated/games': typeof AuthenticatedGamesRoute
   '/_authenticated/planner': typeof AuthenticatedPlannerRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
+  '/_authenticated/vision': typeof AuthenticatedVisionRoute
   '/auth_/callback': typeof AuthCallbackRoute
   '/_authenticated/files/$folderId': typeof AuthenticatedFilesFolderIdRoute
   '/_authenticated/files/': typeof AuthenticatedFilesIndexRoute
@@ -148,13 +157,14 @@ export interface FileRouteTypes {
     | '/'
     | '/auth'
     | '/brain'
-    | '/browser'
     | '/calendar'
     | '/capture'
     | '/chat'
     | '/focus'
+    | '/games'
     | '/planner'
     | '/settings'
+    | '/vision'
     | '/auth/callback'
     | '/files/$folderId'
     | '/files/'
@@ -163,13 +173,14 @@ export interface FileRouteTypes {
     | '/'
     | '/auth'
     | '/brain'
-    | '/browser'
     | '/calendar'
     | '/capture'
     | '/chat'
     | '/focus'
+    | '/games'
     | '/planner'
     | '/settings'
+    | '/vision'
     | '/auth/callback'
     | '/files/$folderId'
     | '/files'
@@ -179,13 +190,14 @@ export interface FileRouteTypes {
     | '/_authenticated'
     | '/auth'
     | '/_authenticated/brain'
-    | '/_authenticated/browser'
     | '/_authenticated/calendar'
     | '/_authenticated/capture'
     | '/_authenticated/chat'
     | '/_authenticated/focus'
+    | '/_authenticated/games'
     | '/_authenticated/planner'
     | '/_authenticated/settings'
+    | '/_authenticated/vision'
     | '/auth_/callback'
     | '/_authenticated/files/$folderId'
     | '/_authenticated/files/'
@@ -228,13 +240,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedBrainRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/browser': {
-      id: '/_authenticated/browser'
-      path: '/browser'
-      fullPath: '/browser'
-      preLoaderRoute: typeof AuthenticatedBrowserRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/calendar': {
       id: '/_authenticated/calendar'
       path: '/calendar'
@@ -263,6 +268,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedFocusRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/games': {
+      id: '/_authenticated/games'
+      path: '/games'
+      fullPath: '/games'
+      preLoaderRoute: typeof AuthenticatedGamesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/planner': {
       id: '/_authenticated/planner'
       path: '/planner'
@@ -275,6 +287,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof AuthenticatedSettingsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/vision': {
+      id: '/_authenticated/vision'
+      path: '/vision'
+      fullPath: '/vision'
+      preLoaderRoute: typeof AuthenticatedVisionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/auth_/callback': {
@@ -303,26 +322,28 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedBrainRoute: typeof AuthenticatedBrainRoute
-  AuthenticatedBrowserRoute: typeof AuthenticatedBrowserRoute
   AuthenticatedCalendarRoute: typeof AuthenticatedCalendarRoute
   AuthenticatedCaptureRoute: typeof AuthenticatedCaptureRoute
   AuthenticatedChatRoute: typeof AuthenticatedChatRoute
   AuthenticatedFocusRoute: typeof AuthenticatedFocusRoute
+  AuthenticatedGamesRoute: typeof AuthenticatedGamesRoute
   AuthenticatedPlannerRoute: typeof AuthenticatedPlannerRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
+  AuthenticatedVisionRoute: typeof AuthenticatedVisionRoute
   AuthenticatedFilesFolderIdRoute: typeof AuthenticatedFilesFolderIdRoute
   AuthenticatedFilesIndexRoute: typeof AuthenticatedFilesIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedBrainRoute: AuthenticatedBrainRoute,
-  AuthenticatedBrowserRoute: AuthenticatedBrowserRoute,
   AuthenticatedCalendarRoute: AuthenticatedCalendarRoute,
   AuthenticatedCaptureRoute: AuthenticatedCaptureRoute,
   AuthenticatedChatRoute: AuthenticatedChatRoute,
   AuthenticatedFocusRoute: AuthenticatedFocusRoute,
+  AuthenticatedGamesRoute: AuthenticatedGamesRoute,
   AuthenticatedPlannerRoute: AuthenticatedPlannerRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
+  AuthenticatedVisionRoute: AuthenticatedVisionRoute,
   AuthenticatedFilesFolderIdRoute: AuthenticatedFilesFolderIdRoute,
   AuthenticatedFilesIndexRoute: AuthenticatedFilesIndexRoute,
 }
