@@ -17,13 +17,20 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { CornerTalkingBuddy } from "@/components/CornerTalkingBuddy";
 import { QuickCaptureModal } from "@/components/QuickCaptureModal";
 import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 import { onAuthStateChanged } from "firebase/auth";
 import { FirebaseAuthProvider } from "@/contexts/FirebaseAuthContext";
 import { LiveVoiceProvider } from "@/contexts/LiveVoiceContext";
 import { VisionProvider } from "@/vision";
 import { getFirebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
 import { applyThemeMood, readStoredThemeMood } from "@/lib/theme";
-import { captureDesktopAuthParams, getDesktopBridge } from "@/lib/desktop-auth";
+import {
+  captureDesktopAuthParams,
+  extractDesktopAuthCallback,
+  getDesktopBridge,
+  isElectronDesktopEnvironment,
+} from "@/lib/desktop-auth";
+import { completeElectronDesktopCallback } from "@/lib/desktop-callback-handler";
 
 function NotFoundComponent() {
   return (
@@ -184,7 +191,46 @@ function RootComponent() {
       }
     }
 
-    if (!isFirebaseConfigured) return;
+    const bridge = getDesktopBridge();
+    const handleDesktopCallbackUrl = async (urlOrSearch: string, hash = "") => {
+      const result = await completeElectronDesktopCallback(urlOrSearch, hash, {
+        stripCurrentUrl: true,
+      });
+      if (result.status === "ignored") return;
+      if (result.status === "authenticated") {
+        window.dispatchEvent(new CustomEvent("buddyx:desktop-auth-completed", { detail: result }));
+        void queryClient.invalidateQueries();
+        void router.invalidate();
+        toast.success("Signed in with Google");
+        void router.navigate({ to: result.nextPath as never, replace: true });
+        return;
+      }
+      window.dispatchEvent(new CustomEvent("buddyx:desktop-auth-error", { detail: result }));
+      toast.error(result.message);
+    };
+
+    const unsubscribeBridge =
+      typeof bridge?.onAuthCallback === "function"
+        ? bridge.onAuthCallback((callbackUrl) => {
+            void handleDesktopCallbackUrl(callbackUrl);
+          })
+        : undefined;
+
+    if (typeof window !== "undefined" && isElectronDesktopEnvironment(bridge)) {
+      const parsedLocation = extractDesktopAuthCallback(
+        window.location.search,
+        window.location.hash,
+      );
+      if (parsedLocation.idToken || parsedLocation.oauthAccessToken) {
+        void handleDesktopCallbackUrl(window.location.search, window.location.hash);
+      }
+    }
+
+    if (!isFirebaseConfigured) {
+      return () => {
+        if (typeof unsubscribeBridge === "function") unsubscribeBridge();
+      };
+    }
     let lastUid: string | null | undefined = undefined;
     const unsubscribe = onAuthStateChanged(getFirebaseAuth(), (user) => {
       const nextUid = user?.uid ?? null;
@@ -199,6 +245,7 @@ function RootComponent() {
     });
     return () => {
       unsubscribe();
+      if (typeof unsubscribeBridge === "function") unsubscribeBridge();
     };
   }, [router, queryClient]);
 

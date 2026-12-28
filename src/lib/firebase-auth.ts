@@ -1,19 +1,46 @@
 import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
+  type UserCredential,
 } from "firebase/auth";
 import { getFirebaseAuth, isFirebaseConfigured } from "./firebase";
 import { ensureUserProfile } from "./firebase-profile";
 
 let initialAuthPromise: Promise<User | null> | null = null;
+
+export interface GoogleSignInWithTokensResult {
+  user: User;
+  idToken: string | null;
+  oauthAccessToken: string | null;
+}
+
+export function createGoogleAuthProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  return provider;
+}
+
+export function extractGoogleOAuthTokens(credentialResult: UserCredential): {
+  idToken: string | null;
+  oauthAccessToken: string | null;
+} {
+  const oauthCredential = GoogleAuthProvider.credentialFromResult(credentialResult);
+  return {
+    idToken: oauthCredential?.idToken ?? null,
+    oauthAccessToken: oauthCredential?.accessToken ?? null,
+  };
+}
 
 export function getFriendlyFirebaseAuthError(error: unknown): string {
   const code =
@@ -34,11 +61,23 @@ export function getFriendlyFirebaseAuthError(error: unknown): string {
     case "auth/too-many-requests":
       return "Too many attempts. Please wait a moment and try again.";
     case "auth/popup-closed-by-user":
-      return "Sign-in window was closed before completing.";
+    case "auth/redirect-cancelled-by-user":
+    case "auth/user-cancelled":
+      return "Google sign-in was cancelled before completing.";
     case "auth/popup-blocked":
       return "Please allow pop-ups in your browser to sign in with Google.";
     case "auth/cancelled-popup-request":
       return "Another sign-in popup is already open.";
+    case "auth/redirect-operation-pending":
+      return "A Google sign-in attempt is already in progress.";
+    case "auth/invalid-id-token":
+    case "auth/user-token-expired":
+    case "auth/credential-already-in-use":
+      return "Your Google sign-in session expired or is no longer valid. Please sign in again.";
+    case "auth/user-disabled":
+      return "This account has been disabled.";
+    case "auth/account-exists-with-different-credential":
+      return "An account already exists with the same email using a different sign-in method.";
     case "auth/unauthorized-domain":
       return "This domain is not authorized for Firebase sign-in yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.";
     case "auth/network-request-failed":
@@ -132,11 +171,56 @@ export async function signUpWithEmail(
 
 export async function signInWithGoogle(): Promise<User> {
   const auth = getFirebaseAuth();
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: "select_account" });
-  const credential = await signInWithPopup(auth, provider);
+  const credential = await signInWithPopup(auth, createGoogleAuthProvider());
   await ensureUserProfile(credential.user);
   return credential.user;
+}
+
+export async function signInWithGoogleWithTokens(): Promise<GoogleSignInWithTokensResult> {
+  const auth = getFirebaseAuth();
+  const credential = await signInWithPopup(auth, createGoogleAuthProvider());
+  const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
+  await ensureUserProfile(credential.user);
+  return { user: credential.user, idToken, oauthAccessToken };
+}
+
+let redirectResultPromise: Promise<GoogleSignInWithTokensResult | null> | null = null;
+
+export async function signInWithGoogleRedirect(): Promise<never> {
+  redirectResultPromise = null;
+  const auth = getFirebaseAuth();
+  return signInWithRedirect(auth, createGoogleAuthProvider());
+}
+
+export async function completeGoogleRedirectSignIn(): Promise<GoogleSignInWithTokensResult | null> {
+  if (typeof window === "undefined" || !isFirebaseConfigured) return null;
+  if (!redirectResultPromise) {
+    redirectResultPromise = (async () => {
+      const auth = getFirebaseAuth();
+      const credential = await getRedirectResult(auth);
+      if (!credential) return null;
+      const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
+      await ensureUserProfile(credential.user);
+      return { user: credential.user, idToken, oauthAccessToken };
+    })();
+  }
+  return redirectResultPromise;
+}
+
+export async function signInWithGoogleCredential(tokens: {
+  idToken?: string | null;
+  accessToken?: string | null;
+}): Promise<User> {
+  const idToken = tokens.idToken?.trim() || null;
+  const accessToken = tokens.accessToken?.trim() || null;
+  if (!idToken && !accessToken) {
+    throw new Error("Missing Google OAuth credential.");
+  }
+  const auth = getFirebaseAuth();
+  const credential = GoogleAuthProvider.credential(idToken, accessToken);
+  const result = await signInWithCredential(auth, credential);
+  await ensureUserProfile(result.user);
+  return result.user;
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {

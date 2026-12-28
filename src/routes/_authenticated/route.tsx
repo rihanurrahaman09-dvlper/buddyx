@@ -86,9 +86,12 @@ export const Route = createFileRoute("/_authenticated")({
         params.get("start_auth") === "1" ||
         params.get("desktop_callback") ||
         params.get("desktop_redirect") ||
+        params.get("id_token") ||
+        params.get("oauth_access_token") ||
         params.get("access_token") ||
         params.get("token") ||
-        params.get("auth_token")
+        params.get("auth_token") ||
+        (params.get("state") && params.get("error"))
       ) {
         return redirect({
           to: "/auth",

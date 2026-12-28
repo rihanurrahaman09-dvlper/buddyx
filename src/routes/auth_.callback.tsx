@@ -1,7 +1,26 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BuddyOrb } from "@/components/BuddyOrb";
-import { waitForFirebaseAuth } from "@/lib/firebase-auth";
+import {
+  clearStoredDesktopTargets,
+  extractDesktopAuthCallback,
+  getDesktopBridge,
+  isElectronDesktopEnvironment,
+  readStoredDesktopTargets,
+  stripAuthParamsFromCurrentUrl,
+} from "@/lib/desktop-auth";
+import {
+  buildDesktopHandoffUrls,
+  completeElectronDesktopCallback,
+  deliverDesktopAuthResult,
+  mapDesktopErrorToFriendlyMessage,
+} from "@/lib/desktop-callback-handler";
+import {
+  completeGoogleRedirectSignIn,
+  getFriendlyFirebaseAuthError,
+  signOutFirebase,
+  waitForFirebaseAuth,
+} from "@/lib/firebase-auth";
 
 export const OAUTH_CALLBACK_MESSAGE_TYPE = "BUDDYX_OAUTH_CALLBACK";
 
@@ -13,21 +32,89 @@ export const Route = createFileRoute("/auth_/callback")({
 function AuthCallbackPage() {
   const navigate = useNavigate();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [handoffUrls, setHandoffUrls] = useState<{
+    deepLinkUrl: string;
+    localCallbackUrl: string | null;
+  } | null>(null);
+  const initialExtractedRef = useRef<ReturnType<typeof extractDesktopAuthCallback> | null>(null);
+  const initialTargetsRef = useRef<ReturnType<typeof readStoredDesktopTargets> | null>(null);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-    const error = params.get("error") ?? hashParams.get("error");
-    const errorDescription = params.get("error_description") ?? hashParams.get("error_description");
-
-    if (error) {
-      setErrorMessage(errorDescription || error);
-      return;
+    const bridge = getDesktopBridge();
+    const isElectronApp = isElectronDesktopEnvironment(bridge);
+    if (!initialExtractedRef.current) {
+      initialExtractedRef.current = extractDesktopAuthCallback(
+        window.location.search,
+        window.location.hash,
+      );
     }
+    if (!initialTargetsRef.current) {
+      initialTargetsRef.current = readStoredDesktopTargets();
+    }
+    const extracted = initialExtractedRef.current;
 
     let active = true;
     void (async () => {
       try {
+        if (isElectronApp && (extracted.idToken || extracted.oauthAccessToken || extracted.error)) {
+          const result = await completeElectronDesktopCallback(
+            window.location.search,
+            window.location.hash,
+            { stripCurrentUrl: true },
+          );
+          if (!active) return;
+          if (result.status === "authenticated") {
+            void navigate({ to: result.nextPath as never, replace: true });
+            return;
+          }
+          if (result.status === "error") {
+            setErrorMessage(result.message);
+            return;
+          }
+        }
+
+        if (extracted.error) {
+          stripAuthParamsFromCurrentUrl();
+          setErrorMessage(
+            mapDesktopErrorToFriendlyMessage(extracted.error, extracted.errorDescription),
+          );
+          return;
+        }
+
+        const redirectResult = await completeGoogleRedirectSignIn();
+        if (!active) return;
+        if (redirectResult) {
+          const targets = initialTargetsRef.current ?? readStoredDesktopTargets();
+          if (!isElectronApp && (targets.callback || targets.redirect)) {
+            if (!redirectResult.idToken && !redirectResult.oauthAccessToken) {
+              setErrorMessage(
+                "Google sign-in did not return an OAuth credential for BuddyX Desktop. Please try again.",
+              );
+              return;
+            }
+            const urls = buildDesktopHandoffUrls({
+              idToken: redirectResult.idToken,
+              oauthAccessToken: redirectResult.oauthAccessToken,
+              callbackTarget: targets.callback,
+              redirectTarget: targets.redirect,
+              state: targets.state,
+              next: extracted.next || "/chat",
+            });
+            clearStoredDesktopTargets();
+            stripAuthParamsFromCurrentUrl();
+            await signOutFirebase().catch(() => {});
+            if (!active) return;
+            setHandoffUrls({
+              deepLinkUrl: urls.deepLinkUrl,
+              localCallbackUrl: urls.localCallbackUrl,
+            });
+            deliverDesktopAuthResult(urls);
+            return;
+          }
+          void navigate({ to: "/chat", replace: true });
+          return;
+        }
+
         const user = await waitForFirebaseAuth();
         if (!active) return;
         if (user) {
@@ -37,7 +124,7 @@ function AuthCallbackPage() {
         setErrorMessage("No active sign-in session was found. Please sign in again.");
       } catch (err) {
         if (!active) return;
-        setErrorMessage(err instanceof Error ? err.message : "Sign-in failed.");
+        setErrorMessage(getFriendlyFirebaseAuthError(err));
       }
     })();
 
@@ -52,7 +139,30 @@ function AuthCallbackPage() {
         <div className="mb-4 flex justify-center">
           <BuddyOrb talking={!errorMessage} />
         </div>
-        {errorMessage ? (
+        {handoffUrls ? (
+          <>
+            <h1 className="font-display text-xl font-semibold">Return to BuddyX Desktop</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Google sign-in succeeded. Open BuddyX Desktop to finish connecting your account.
+            </p>
+            <div className="mt-6 flex flex-col gap-2">
+              <a
+                href={handoffUrls.deepLinkUrl}
+                className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              >
+                Open BuddyX Desktop
+              </a>
+              {handoffUrls.localCallbackUrl && (
+                <a
+                  href={handoffUrls.localCallbackUrl}
+                  className="inline-flex h-9 items-center justify-center rounded-md border border-input bg-background px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                >
+                  Complete via local desktop callback
+                </a>
+              )}
+            </div>
+          </>
+        ) : errorMessage ? (
           <>
             <h1 className="font-display text-xl font-semibold">Sign-in didn&apos;t finish</h1>
             <p className="mt-2 break-words text-sm text-muted-foreground">{errorMessage}</p>

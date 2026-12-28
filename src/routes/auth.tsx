@@ -7,10 +7,12 @@ import { Label } from "@/components/ui/label";
 import { BuddyLogo } from "@/components/BuddyLogo";
 import { CO_FOUNDER_NAME, PUBLIC_FOUNDER_LABEL } from "@/lib/founder";
 import {
+  completeGoogleRedirectSignIn,
   getFriendlyFirebaseAuthError,
   sendPasswordReset,
   signInWithEmail,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutFirebase,
   signUpWithEmail,
   waitForFirebaseAuth,
@@ -18,13 +20,43 @@ import {
 import { readStoredBotGender, writeStoredBotGender } from "@/lib/voice-tts";
 import type { BotGender } from "@/lib/workspace";
 import {
+  DEFAULT_DESKTOP_CALLBACK,
+  DEFAULT_DESKTOP_REDIRECT,
+  DESKTOP_AUTH_WAIT_TIMEOUT_MS,
   buildExternalAuthStartUrl,
   captureDesktopAuthParams,
+  clearPendingDesktopAuthState,
+  clearStoredDesktopTargets,
+  createPendingDesktopAuthState,
+  extractDesktopAuthCallback,
   getDesktopBridge,
+  isElectronDesktopEnvironment,
+  launchExternalBrowserAuth,
+  readStoredDesktopTargets,
   shouldForceAccountSelect,
+  stripAuthParamsFromCurrentUrl,
 } from "@/lib/desktop-auth";
+import {
+  buildDesktopHandoffUrls,
+  completeElectronDesktopCallback,
+  deliverDesktopAuthResult,
+  mapDesktopErrorToFriendlyMessage,
+} from "@/lib/desktop-callback-handler";
 
 const PENDING_VOICE_STORAGE_KEY = "buddyx:pending-bot-gender";
+const REDIRECT_STARTED_PREFIX = "buddyxbrain_redirect_started_";
+
+interface DesktopWaitingState {
+  state: string;
+  externalUrl: string;
+  launchedInSystemBrowser: boolean;
+}
+
+interface DesktopHandoffState {
+  deepLinkUrl: string;
+  localCallbackUrl: string | null;
+  email: string | null;
+}
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
@@ -49,8 +81,34 @@ function AuthPage() {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [voiceChoice, setVoiceChoice] = useState<BotGender>("neutral");
+  const [desktopWaiting, setDesktopWaiting] = useState<DesktopWaitingState | null>(null);
+  const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoffState | null>(null);
+  const [desktopStatusError, setDesktopStatusError] = useState<string | null>(null);
   const navigate = useNavigate();
   const autoAuthStartedRef = useRef(false);
+  const waitTimeoutRef = useRef<number | null>(null);
+  const initialExtractedRef = useRef<ReturnType<typeof extractDesktopAuthCallback> | null>(null);
+  const initialTargetsRef = useRef<ReturnType<typeof readStoredDesktopTargets> | null>(null);
+
+  function clearWaitTimer() {
+    if (waitTimeoutRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(waitTimeoutRef.current);
+      waitTimeoutRef.current = null;
+    }
+  }
+
+  function startWaitTimer(pendingState: string) {
+    clearWaitTimer();
+    if (typeof window === "undefined") return;
+    waitTimeoutRef.current = window.setTimeout(() => {
+      clearPendingDesktopAuthState(pendingState);
+      setDesktopWaiting(null);
+      setGoogleBusy(false);
+      const timeoutMsg = "Google sign-in timed out before returning to BuddyX. Please try again.";
+      setDesktopStatusError(timeoutMsg);
+      toast.error(timeoutMsg);
+    }, DESKTOP_AUTH_WAIT_TIMEOUT_MS);
+  }
 
   function selectSignInVoice(gender: BotGender) {
     setVoiceChoice(gender);
@@ -63,22 +121,187 @@ function AuthPage() {
   }
 
   useEffect(() => {
+    const onDesktopCompleted = () => {
+      clearWaitTimer();
+      setDesktopWaiting(null);
+      setDesktopStatusError(null);
+      setGoogleBusy(false);
+    };
+    const onDesktopError = (event: Event) => {
+      clearWaitTimer();
+      setDesktopWaiting(null);
+      setGoogleBusy(false);
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) {
+        setDesktopStatusError(detail.message);
+      }
+    };
+
+    window.addEventListener("buddyx:desktop-auth-completed", onDesktopCompleted);
+    window.addEventListener("buddyx:desktop-auth-error", onDesktopError);
+    return () => {
+      window.removeEventListener("buddyx:desktop-auth-completed", onDesktopCompleted);
+      window.removeEventListener("buddyx:desktop-auth-error", onDesktopError);
+      clearWaitTimer();
+    };
+  }, []);
+
+  useEffect(() => {
     setVoiceChoice(readStoredBotGender());
 
     const urlParams = new URLSearchParams(window.location.search);
     const startAuth = urlParams.get("start_auth") === "1";
     const bridge = getDesktopBridge();
+    const isElectronApp = isElectronDesktopEnvironment(bridge);
 
     captureDesktopAuthParams(window.location.search, bridge);
+    if (!initialTargetsRef.current) {
+      initialTargetsRef.current = readStoredDesktopTargets();
+    }
+    if (!initialExtractedRef.current) {
+      initialExtractedRef.current = extractDesktopAuthCallback(
+        window.location.search,
+        window.location.hash,
+      );
+    }
+    const storedTargets = initialTargetsRef.current;
+    const extracted = initialExtractedRef.current;
+    const isDesktopExternalHandoff =
+      !isElectronApp &&
+      Boolean(
+        startAuth ||
+        urlParams.get("desktop_callback") ||
+        urlParams.get("desktop_redirect") ||
+        storedTargets.callback ||
+        storedTargets.redirect,
+      );
     const forceAccountSelect = shouldForceAccountSelect(window.location.search);
 
     let active = true;
     void (async () => {
-      if (forceAccountSelect && !bridge?.isDesktopApp) {
-        await signOutFirebase().catch(() => {});
-        if (active && startAuth && !autoAuthStartedRef.current) {
+      if (isElectronApp) {
+        if (extracted.idToken || extracted.oauthAccessToken || extracted.error) {
+          const result = await completeElectronDesktopCallback(
+            window.location.search,
+            window.location.hash,
+            { stripCurrentUrl: true },
+          );
+          if (!active) return;
+          if (result.status === "authenticated") {
+            clearWaitTimer();
+            setDesktopWaiting(null);
+            toast.success("Signed in with Google");
+            void navigate({ to: result.nextPath as never, replace: true });
+            return;
+          }
+          if (result.status === "error") {
+            clearWaitTimer();
+            setDesktopWaiting(null);
+            setDesktopStatusError(result.message);
+            toast.error(result.message);
+            return;
+          }
+        }
+
+        const currentUser = await waitForFirebaseAuth();
+        if (!active) return;
+        if (currentUser) {
+          void navigate({ to: "/chat", replace: true });
+        }
+        return;
+      }
+
+      if (extracted.error) {
+        const friendly = mapDesktopErrorToFriendlyMessage(
+          extracted.error,
+          extracted.errorDescription,
+        );
+        setDesktopStatusError(friendly);
+        stripAuthParamsFromCurrentUrl();
+        return;
+      }
+
+      try {
+        const redirectResult = await completeGoogleRedirectSignIn();
+        if (!active) return;
+        if (redirectResult) {
+          const activeTargets = initialTargetsRef.current ?? readStoredDesktopTargets();
+          if (activeTargets.callback || activeTargets.redirect) {
+            if (!redirectResult.idToken && !redirectResult.oauthAccessToken) {
+              const missingCredMsg =
+                "Google sign-in did not return an OAuth credential for BuddyX Desktop. Please try again.";
+              setDesktopStatusError(missingCredMsg);
+              toast.error(missingCredMsg);
+              return;
+            }
+            const handoffUrls = buildDesktopHandoffUrls({
+              idToken: redirectResult.idToken,
+              oauthAccessToken: redirectResult.oauthAccessToken,
+              callbackTarget: activeTargets.callback,
+              redirectTarget: activeTargets.redirect,
+              state: activeTargets.state,
+              next: extracted.next || "/chat",
+            });
+            clearStoredDesktopTargets();
+            stripAuthParamsFromCurrentUrl();
+            try {
+              window.sessionStorage.removeItem(
+                `${REDIRECT_STARTED_PREFIX}${activeTargets.state || "default"}`,
+              );
+            } catch {
+              // ignore storage errors
+            }
+            await signOutFirebase().catch(() => {});
+            if (!active) return;
+            setDesktopHandoff({
+              deepLinkUrl: handoffUrls.deepLinkUrl,
+              localCallbackUrl: handoffUrls.localCallbackUrl,
+              email: redirectResult.user.email,
+            });
+            deliverDesktopAuthResult(handoffUrls);
+            return;
+          }
+          void navigate({ to: "/chat", replace: true });
+          return;
+        }
+      } catch (error) {
+        if (!active) return;
+        const friendly = getFriendlyFirebaseAuthError(error);
+        setDesktopStatusError(friendly);
+        toast.error(friendly);
+        stripAuthParamsFromCurrentUrl();
+        return;
+      }
+
+      if (isDesktopExternalHandoff) {
+        const stateGuardKey = `${REDIRECT_STARTED_PREFIX}${storedTargets.state || "default"}`;
+        let alreadyStartedInSession = false;
+        try {
+          alreadyStartedInSession = window.sessionStorage.getItem(stateGuardKey) === "1";
+        } catch {
+          alreadyStartedInSession = false;
+        }
+
+        if (startAuth && !autoAuthStartedRef.current && !alreadyStartedInSession) {
           autoAuthStartedRef.current = true;
-          void google();
+          try {
+            window.sessionStorage.setItem(stateGuardKey, "1");
+          } catch {
+            // ignore storage errors
+          }
+          setGoogleBusy(true);
+          try {
+            if (forceAccountSelect) {
+              await signOutFirebase().catch(() => {});
+            }
+            await signInWithGoogleRedirect();
+          } catch (error) {
+            if (!active) return;
+            setGoogleBusy(false);
+            const friendly = getFriendlyFirebaseAuthError(error);
+            setDesktopStatusError(friendly);
+            toast.error(friendly);
+          }
         }
         return;
       }
@@ -87,12 +310,6 @@ function AuthPage() {
       if (!active) return;
       if (currentUser) {
         void navigate({ to: "/chat", replace: true });
-        return;
-      }
-
-      if (startAuth && !bridge?.isDesktopApp && !autoAuthStartedRef.current) {
-        autoAuthStartedRef.current = true;
-        void google();
       }
     })();
 
@@ -104,6 +321,7 @@ function AuthPage() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
+    setDesktopStatusError(null);
     try {
       if (mode === "reset") {
         await sendPasswordReset(email);
@@ -131,13 +349,59 @@ function AuthPage() {
   }
 
   async function google() {
+    setDesktopStatusError(null);
     setGoogleBusy(true);
     const bridge = getDesktopBridge();
+    const isElectronApp = isElectronDesktopEnvironment(bridge);
 
-    if (bridge?.isDesktopApp && bridge?.openExternalAuth) {
-      bridge.openExternalAuth(buildExternalAuthStartUrl(window.location.origin));
-      toast.info("Finish Google sign-in in your browser to continue in BuddyX.");
+    if (isElectronApp) {
+      if (desktopWaiting?.state) {
+        clearPendingDesktopAuthState(desktopWaiting.state);
+      }
+      const pending = createPendingDesktopAuthState({
+        callbackUrl: DEFAULT_DESKTOP_CALLBACK,
+        redirectUrl: DEFAULT_DESKTOP_REDIRECT,
+      });
+      const externalUrl = buildExternalAuthStartUrl(window.location.origin, {
+        callbackUrl: DEFAULT_DESKTOP_CALLBACK,
+        redirectUrl: DEFAULT_DESKTOP_REDIRECT,
+        state: pending.state,
+        next: "/chat",
+      });
+      const launched = launchExternalBrowserAuth(externalUrl, bridge);
+      setDesktopWaiting({
+        state: pending.state,
+        externalUrl,
+        launchedInSystemBrowser: launched,
+      });
+      startWaitTimer(pending.state);
+      if (launched) {
+        toast.info("Finish Google sign-in in your browser to continue in BuddyX.");
+      }
       setGoogleBusy(false);
+      return;
+    }
+
+    const targets = readStoredDesktopTargets();
+    const urlParams = new URLSearchParams(window.location.search);
+    const isDesktopHandoff = Boolean(
+      targets.callback ||
+      targets.redirect ||
+      urlParams.get("desktop_callback") ||
+      urlParams.get("desktop_redirect") ||
+      urlParams.get("start_auth") === "1",
+    );
+
+    if (isDesktopHandoff) {
+      captureDesktopAuthParams(window.location.search, bridge);
+      try {
+        await signInWithGoogleRedirect();
+      } catch (error) {
+        const friendly = getFriendlyFirebaseAuthError(error);
+        setDesktopStatusError(friendly);
+        toast.error(friendly);
+        setGoogleBusy(false);
+      }
       return;
     }
 
@@ -151,19 +415,129 @@ function AuthPage() {
     }
   }
 
+  function cancelDesktopWait() {
+    clearWaitTimer();
+    if (desktopWaiting?.state) {
+      clearPendingDesktopAuthState(desktopWaiting.state);
+    }
+    setDesktopWaiting(null);
+    setGoogleBusy(false);
+    setDesktopStatusError("Google sign-in was cancelled. You can start again anytime.");
+  }
+
+  async function copyExternalAuthUrl() {
+    if (!desktopWaiting?.externalUrl || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(desktopWaiting.externalUrl);
+      toast.success("Sign-in link copied");
+    } catch {
+      toast.error("Could not copy the link automatically.");
+    }
+  }
+
   return (
     <main className="grid min-h-dvh place-items-center px-4 py-10 buddy-bg">
       <div className="buddy-panel-enter w-full max-w-[380px]">
         <div className="rounded-2xl border border-border/80 bg-card/95 p-6 shadow-xs backdrop-blur-md sm:p-8">
           <div className="mb-7 flex flex-col items-center text-center">
-            <BuddyLogo state={googleBusy || busy ? "thinking" : "listening"} size={48} />
+            <BuddyLogo
+              state={googleBusy || busy || desktopWaiting ? "thinking" : "listening"}
+              size={48}
+            />
             <h1 className="mt-3.5 font-display text-2xl font-semibold tracking-tight">BuddyX</h1>
             <p className="mt-1 text-xs text-muted-foreground">
               Minimal AI companion &amp; workspace
             </p>
           </div>
 
-          {sentMessage ? (
+          {desktopStatusError && (
+            <div
+              role="alert"
+              className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+            >
+              {desktopStatusError}
+            </div>
+          )}
+
+          {desktopHandoff ? (
+            <div className="space-y-4 rounded-xl border border-border/70 bg-background/60 p-4 text-center text-sm">
+              <div className="space-y-1">
+                <p className="font-medium text-foreground">Signed in to Google</p>
+                <p className="text-xs text-muted-foreground">
+                  {desktopHandoff.email
+                    ? `Signed in as ${desktopHandoff.email}. Returning you to BuddyX Desktop.`
+                    : "Returning your verified sign-in session to BuddyX Desktop."}
+                </p>
+              </div>
+              <a
+                href={desktopHandoff.deepLinkUrl}
+                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              >
+                Open BuddyX Desktop
+              </a>
+              {desktopHandoff.localCallbackUrl && (
+                <a
+                  href={desktopHandoff.localCallbackUrl}
+                  className="inline-flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background/80 px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                >
+                  Complete via local desktop callback
+                </a>
+              )}
+            </div>
+          ) : desktopWaiting ? (
+            <div className="space-y-4 rounded-xl border border-border/70 bg-background/60 p-4 text-center text-sm">
+              <div className="space-y-1">
+                <p className="font-medium text-foreground">
+                  {desktopWaiting.launchedInSystemBrowser
+                    ? "Finish Google sign-in in your browser"
+                    : "Continue Google sign-in in your browser"}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {desktopWaiting.launchedInSystemBrowser
+                    ? "Your default browser has been opened. Once you confirm your Google account, BuddyX will sign you in automatically."
+                    : "Open this link in your default browser to complete Google sign-in and return securely to BuddyX."}
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                {desktopWaiting.launchedInSystemBrowser ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const bridge = getDesktopBridge();
+                      launchExternalBrowserAuth(desktopWaiting.externalUrl, bridge);
+                      startWaitTimer(desktopWaiting.state);
+                    }}
+                  >
+                    Re-open browser
+                  </Button>
+                ) : (
+                  <>
+                    <a
+                      href={desktopWaiting.externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-9 items-center justify-center rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                    >
+                      Open browser sign-in
+                    </a>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void copyExternalAuthUrl()}
+                    >
+                      Copy sign-in link
+                    </Button>
+                  </>
+                )}
+                <Button type="button" variant="ghost" size="sm" onClick={cancelDesktopWait}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : sentMessage ? (
             <div className="space-y-3 rounded-xl border border-border/70 bg-background/60 p-4 text-center text-sm">
               <p>{sentMessage}</p>
               <Button
