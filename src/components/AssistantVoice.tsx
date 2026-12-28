@@ -22,6 +22,7 @@ import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
 import { Button } from "@/components/ui/button";
 import { readClipboardImageFromNavigator } from "@/lib/vision-capture";
 import { readStoredWakeConsent, writeStoredWakeConsent } from "@/lib/wake-word";
+import { InlineCameraFacePanel } from "@/vision/components/InlineCameraFacePanel";
 import { BuddyAvatar } from "./BuddyAvatar";
 import { NewsBriefingCard } from "./NewsBriefingCard";
 import { VoiceWave } from "./VoiceWave";
@@ -67,10 +68,12 @@ export function AssistantVoice({
     dismissPendingCapture,
     visualMode,
     visualStream,
+    visualCameraFacing,
     visualImagePreview,
     screenFallbackOpen,
     setScreenFallbackOpen,
     startVisualMode,
+    flipVisualCamera,
     shareScreenImage,
     stopVisualMode,
     startVoice,
@@ -136,12 +139,12 @@ export function AssistantVoice({
 
       {showAvatar && (
         <div
-          className={`relative rounded-2xl border px-5 py-4 transition-colors duration-300 ${
+          className={`relative rounded-3xl border px-5 py-4 transition-all duration-300 ${
             avatarState === "speaking"
-              ? "border-primary/40 bg-card/85 shadow-xs"
+              ? "border-primary/45 bg-card/90 shadow-glow"
               : activeStage
-                ? "border-border bg-card/70"
-                : "border-border/60 bg-card/50"
+                ? "border-primary/25 bg-card/65"
+                : "border-border/60 bg-card/45"
           }`}
         >
           <BuddyAvatar
@@ -163,7 +166,7 @@ export function AssistantVoice({
       )}
 
       {!showAvatar && activeStage && (
-        <div className="my-2 rounded-2xl border border-border/80 bg-card/80 px-5 py-3 shadow-xs">
+        <div className="my-2 rounded-2xl border border-primary/30 bg-card/80 px-5 py-3 shadow-glow">
           <VoiceWave state={avatarState} level={avatarLevel} compact={compact} />
         </div>
       )}
@@ -318,78 +321,85 @@ export function AssistantVoice({
         }}
       />
 
-      {voice.status === "connected" && (visualStream || visualImagePreview) && visualMode && (
-        <div className="flex items-center gap-3 rounded-2xl border border-primary/30 bg-card/85 p-2 shadow-sm">
-          <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-xl border bg-black">
-            {visualStream ? (
-              <video
-                ref={visualVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className="size-full object-cover"
-              />
-            ) : (
-              <img
-                src={visualImagePreview ?? undefined}
-                alt="Shared screen snapshot"
-                className="size-full object-cover"
-              />
-            )}
-            <span className="absolute left-1.5 top-1 inline-flex items-center gap-1 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold">
-              <span className="size-1.5 animate-pulse rounded-full bg-red-500" />
-              {visualMode === "camera" ? "Live Cam" : visualImagePreview ? "Snapshot" : "Screen"}
-            </span>
-          </div>
-          <div className="text-left">
-            <p className="text-xs font-medium">
-              {visualMode === "camera"
-                ? "Camera is live"
-                : visualImagePreview
-                  ? "Screen snapshot shared"
-                  : "Screen is shared"}
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              {visualImagePreview
-                ? "Press Ctrl+V anytime to refresh what BuddyX sees."
-                : "BuddyX can see and guide you live."}
-            </p>
-            <div className="mt-1 flex flex-wrap items-center gap-1">
-              {visualImagePreview && visualMode === "screen" && (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() => void handlePasteScreenClick()}
-                  >
-                    <ClipboardPaste className="size-3" /> Update (Ctrl+V)
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() => screenFileInputRef.current?.click()}
-                  >
-                    <ImagePlus className="size-3" /> Pick image
-                  </Button>
-                </>
+      {voice.status === "connected" && visualStream && visualMode === "camera" && (
+        <InlineCameraFacePanel
+          stream={visualStream}
+          facingMode={visualCameraFacing}
+          onFlipCamera={() => void flipVisualCamera()}
+          onStopCamera={stopVisualMode}
+        />
+      )}
+
+      {voice.status === "connected" &&
+        (visualStream || visualImagePreview) &&
+        visualMode === "screen" && (
+          <div className="flex items-center gap-3 rounded-2xl border border-primary/30 bg-card/85 p-2 shadow-sm">
+            <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-xl border bg-black">
+              {visualStream ? (
+                <video
+                  ref={visualVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="size-full object-cover"
+                />
+              ) : (
+                <img
+                  src={visualImagePreview ?? undefined}
+                  alt="Shared screen snapshot"
+                  className="size-full object-cover"
+                />
               )}
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-6 px-2 text-[11px] text-destructive"
-                onClick={stopVisualMode}
-              >
-                Stop sharing
-              </Button>
+              <span className="absolute left-1.5 top-1 inline-flex items-center gap-1 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold">
+                <span className="size-1.5 animate-pulse rounded-full bg-red-500" />
+                {visualImagePreview ? "Snapshot" : "Screen"}
+              </span>
+            </div>
+            <div className="text-left">
+              <p className="text-xs font-medium">
+                {visualImagePreview ? "Screen snapshot shared" : "Screen is shared"}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {visualImagePreview
+                  ? "Press Ctrl+V anytime to refresh what BuddyX sees."
+                  : "BuddyX can see and guide you live."}
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                {visualImagePreview && (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => void handlePasteScreenClick()}
+                    >
+                      <ClipboardPaste className="size-3" /> Update (Ctrl+V)
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => screenFileInputRef.current?.click()}
+                    >
+                      <ImagePlus className="size-3" /> Pick image
+                    </Button>
+                  </>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-[11px] text-destructive"
+                  onClick={stopVisualMode}
+                >
+                  Stop sharing
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
       {voice.status === "connected" && screenFallbackOpen && (
         <div

@@ -36,7 +36,7 @@ export function useFaceRecognition() {
       inFlightTracksRef.current.add(track.trackId);
 
       try {
-        const extracted = await sharedFaceEmbeddingService.extractEmbedding(
+        let extracted = await sharedFaceEmbeddingService.extractEmbedding(
           video,
           track.bbox,
           track.keypoints,
@@ -57,10 +57,39 @@ export function useFaceRecognition() {
             },
           };
         }
-        const match = matchFaceEmbedding(extracted.vector, enrolledPeople, undefined, {
+        let match = matchFaceEmbedding(extracted.vector, enrolledPeople, undefined, {
           modelId: extracted.modelId,
           modelVersion: extracted.modelVersion,
         });
+
+        // Upgrade accuracy on borderline/gray-zone indoor frames by averaging with mirrored crop.
+        if (
+          enrolledPeople.length > 0 &&
+          (match.state === "UNCERTAIN_MATCH" ||
+            (match.state === "UNKNOWN_PERSON" && (match.similarity ?? 0) >= 0.3))
+        ) {
+          const tta = await sharedFaceEmbeddingService.extractEmbedding(
+            video,
+            track.bbox,
+            track.keypoints,
+            track.landmarks,
+            { useFlipTTA: true },
+          );
+          if (tta.ok) {
+            const ttaMatch = matchFaceEmbedding(tta.vector, enrolledPeople, undefined, {
+              modelId: tta.modelId,
+              modelVersion: tta.modelVersion,
+            });
+            if (
+              ttaMatch.state === "HIGH_CONFIDENCE_MATCH" ||
+              (ttaMatch.similarity ?? 0) > (match.similarity ?? 0)
+            ) {
+              extracted = tta;
+              match = ttaMatch;
+            }
+          }
+        }
+
         return {
           match,
           vector: extracted.vector,
@@ -93,6 +122,7 @@ export function useFaceRecognition() {
         track.bbox,
         track.keypoints,
         track.landmarks,
+        { useFlipTTA: true },
       );
     },
     [],

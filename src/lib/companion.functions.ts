@@ -3,9 +3,17 @@ import { Type, type Part } from "@google/genai";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import { firestoreIdSchema } from "./firestore-types";
-import { getGeminiClient, isRateLimitError, withGeminiRetry } from "./gemini.server";
+import {
+  cooldownDurationForError,
+  getGeminiClient,
+  isModelOnCooldown,
+  markModelCooldown,
+  withGeminiRetry,
+  withTimeout,
+} from "./gemini.server";
 import { detectNewsRegion } from "./global-news";
 import { resolvePlayableMedia } from "./media-search.server";
+import { CHAT_FALLBACK_MODEL, CHAT_HIGH_MODEL, CHAT_LOW_MODEL } from "./model-routing";
 import { fetchLiveNews, fetchLiveWeather } from "./realtime.server";
 import { buildRecapDigest } from "./routines";
 import { buildLibraryRagInstruction } from "./study-sr";
@@ -16,30 +24,38 @@ import {
   inferRegionFromTimezone,
 } from "./welcome";
 
-const STANDARD_MODEL = "gemini-4-hydrogen";
-const FALLBACK_MODEL = "gemini-3.1-flash-lite";
+const STANDARD_MODEL = CHAT_HIGH_MODEL;
+const FALLBACK_MODEL = CHAT_LOW_MODEL;
+const COMPANION_CHAIN = [CHAT_HIGH_MODEL, CHAT_LOW_MODEL, CHAT_FALLBACK_MODEL, "gemini-4-hydrogen"];
 
 async function generateWithFallback(parts: Part[], systemInstruction: string) {
   const ai = getGeminiClient();
-  const callModel = (model: string) =>
-    withGeminiRetry(
-      () =>
-        ai.models.generateContent({
-          model,
-          contents: [{ role: "user", parts }],
-          config: { systemInstruction },
-        }),
-      { maxRetries: 1, baseDelayMs: 650 },
-    );
-
-  try {
-    return await callModel(STANDARD_MODEL);
-  } catch (err) {
-    if (isRateLimitError(err)) {
-      return await callModel(FALLBACK_MODEL);
+  const ordered = [
+    ...COMPANION_CHAIN.filter((m) => !isModelOnCooldown(m)),
+    ...COMPANION_CHAIN.filter((m) => isModelOnCooldown(m)),
+  ];
+  let lastErr: unknown = null;
+  for (const model of ordered) {
+    try {
+      return await withTimeout(
+        withGeminiRetry(
+          () =>
+            ai.models.generateContent({
+              model,
+              contents: [{ role: "user", parts }],
+              config: { systemInstruction },
+            }),
+          { maxRetries: 1, baseDelayMs: 450 },
+        ),
+        16_000,
+        `Companion ${model}`,
+      );
+    } catch (err) {
+      lastErr = err;
+      markModelCooldown(model, cooldownDurationForError(err));
     }
-    throw err;
   }
+  throw lastErr ?? new Error("Companion AI is temporarily busy.");
 }
 
 export const generateDailyRecap = createServerFn({ method: "POST" })
@@ -215,33 +231,35 @@ export const studyLibraryAction = createServerFn({ method: "POST" })
       };
 
       let res;
-      try {
-        res = await withGeminiRetry(() =>
-          ai.models.generateContent({
-            model: STANDARD_MODEL,
-            contents: [{ role: "user", parts }],
-            config: {
-              systemInstruction:
-                "You are BuddyX's study tutor. Ground quiz questions strictly in the provided library item.",
-              responseMimeType: "application/json",
-              responseSchema: quizSchema,
-            },
-          }),
-        );
-      } catch (err) {
-        if (isRateLimitError(err)) {
-          res = await ai.models.generateContent({
-            model: FALLBACK_MODEL,
-            contents: [{ role: "user", parts }],
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: quizSchema,
-            },
-          });
-        } else {
-          throw err;
+      let lastQuizErr: unknown = null;
+      const quizModels = [STANDARD_MODEL, FALLBACK_MODEL, CHAT_FALLBACK_MODEL];
+      const orderedQuiz = [
+        ...quizModels.filter((m) => !isModelOnCooldown(m)),
+        ...quizModels.filter((m) => isModelOnCooldown(m)),
+      ];
+      for (const model of orderedQuiz) {
+        try {
+          res = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: [{ role: "user", parts }],
+              config: {
+                systemInstruction:
+                  "You are BuddyX's study tutor. Ground quiz questions strictly in the provided library item.",
+                responseMimeType: "application/json",
+                responseSchema: quizSchema,
+              },
+            }),
+            16_000,
+            `Quiz ${model}`,
+          );
+          break;
+        } catch (err) {
+          lastQuizErr = err;
+          markModelCooldown(model, cooldownDurationForError(err));
         }
       }
+      if (!res) throw lastQuizErr ?? new Error("Could not generate quiz right now.");
 
       const parsed = z
         .object({

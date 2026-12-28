@@ -64,6 +64,11 @@ import {
 import { sendToBuddy, transcribeSpeechAudio } from "@/lib/buddy.functions";
 import type { ChatAttachment } from "@/lib/buddy.server";
 import { parseGameNavigationFromText } from "@/lib/buddy-games";
+import {
+  cleanTopicTitle,
+  formatCompactRelativeTime,
+  groupTopicsByRecency,
+} from "@/lib/chat-history";
 import type { WorkspaceMatchResult } from "@/lib/embeddings.server";
 import { smartSearchWorkspace } from "@/lib/search.functions";
 import { resolveSpeechRecognitionLang, resolveTurnLanguage } from "@/lib/language";
@@ -167,7 +172,8 @@ function AssistantChatPage() {
   const device = useDeviceMode();
   const vision = useVisionContext();
 
-  const [topicId, setTopicId] = useState<string | null>(null);
+  const topicId = voiceCtx.activeTopicId;
+  const setTopicId = voiceCtx.setActiveTopicId;
   const [text, setText] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
@@ -290,17 +296,22 @@ function AssistantChatPage() {
         : payload.text;
       const meta = r.actions.length ? `\n<!--actions:${JSON.stringify(r.actions)}-->` : "";
       const nowIso = new Date().toISOString();
-      qc.setQueryData<Msg[]>(["messages", r.topicId], (old) => [
-        ...(old ?? []),
-        { id: `local-u-${Date.now()}`, role: "user", content: userLine, created_at: nowIso },
-        {
-          id: `local-a-${Date.now()}`,
-          role: "assistant",
-          content: r.reply + meta,
-          created_at: nowIso,
-        },
-      ]);
-      setTopicId(r.topicId);
+      const startedNewChat = r.actions.some((a) => a.kind === "new_conversation");
+      if (startedNewChat) {
+        voiceCtx.startNewConversation();
+      } else {
+        qc.setQueryData<Msg[]>(["messages", r.topicId], (old) => [
+          ...(old ?? []),
+          { id: `local-u-${Date.now()}`, role: "user", content: userLine, created_at: nowIso },
+          {
+            id: `local-a-${Date.now()}`,
+            role: "assistant",
+            content: r.reply + meta,
+            created_at: nowIso,
+          },
+        ]);
+        setTopicId(r.topicId);
+      }
       const mediaAction = r.actions.find(
         (a): a is Extract<BuddyAction, { kind: "media" }> => a.kind === "media",
       );
@@ -449,7 +460,6 @@ function AssistantChatPage() {
     };
     registerReviewHandler(onReview);
     registerOpenVoiceHandler(() => {
-      setTopicId(null);
       setView("hub");
     });
     const queued = consumePendingReview();
@@ -1001,7 +1011,7 @@ function AssistantChatPage() {
   async function deleteTopic(id: string) {
     try {
       await removeTopic(id);
-      if (topicId === id) setTopicId(null);
+      if (topicId === id) voiceCtx.startNewConversation();
       void qc.invalidateQueries({ queryKey: ["topics"] });
       toast.success("Conversation removed.");
     } catch {
@@ -1076,7 +1086,7 @@ function AssistantChatPage() {
             size="sm"
             className="h-8 rounded-xl px-2.5 text-xs"
             onClick={() => {
-              setTopicId(null);
+              voiceCtx.startNewConversation();
               setView("hub");
             }}
             aria-label="Start new chat"
@@ -1178,59 +1188,121 @@ function AssistantChatPage() {
             )}
           </div>
         ) : view === "history" ? (
-          <div className="buddy-panel-enter mx-auto max-w-2xl space-y-3 px-4 py-5">
-            <div className="flex items-center justify-between gap-2">
-              <Input
-                placeholder="Filter conversations…"
-                aria-label="Filter conversations"
-                value={topicSearch}
-                onChange={(e) => setTopicSearch(e.target.value)}
-                className="max-w-sm"
-              />
-              <Button
-                size="sm"
-                onClick={() => {
-                  setTopicId(null);
-                  setView("hub");
-                }}
-              >
-                <Plus className="size-3.5" /> New
-              </Button>
-            </div>
-            <div className="divide-y rounded-2xl border bg-card/55">
-              {topics.data
-                ?.filter((t) => t.title.toLowerCase().includes(topicSearch.toLowerCase()))
-                .map((t) => (
-                  <div key={t.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 text-left"
-                      onClick={() => {
-                        setTopicId(t.id);
-                        setView("hub");
-                      }}
-                    >
-                      <p className="truncate text-sm font-medium hover:text-primary">{t.title}</p>
-                      <p className="text-xs tabular-nums text-muted-foreground">
-                        {new Date(t.updated_at).toLocaleString()}
-                      </p>
-                    </button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="size-7 shrink-0"
-                      aria-label={`Delete conversation ${t.title}`}
-                      onClick={() => void deleteTopic(t.id)}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
+          (() => {
+            const allTopics = topics.data ?? [];
+            const query = topicSearch.trim().toLowerCase();
+            const filtered = query
+              ? allTopics.filter((t) => t.title.toLowerCase().includes(query))
+              : allTopics;
+            const groups = groupTopicsByRecency(filtered);
+            return (
+              <div className="buddy-panel-enter mx-auto max-w-xl space-y-3 px-3 py-4 sm:px-4">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      placeholder="Search chats…"
+                      aria-label="Filter conversations"
+                      value={topicSearch}
+                      onChange={(e) => setTopicSearch(e.target.value)}
+                      className="h-9 rounded-xl pl-8 text-xs"
+                    />
                   </div>
-                ))}
-              {topics.data?.length === 0 && (
-                <p className="p-4 text-sm text-muted-foreground">No past conversations yet.</p>
-              )}
-            </div>
-          </div>
+                  <Button
+                    size="sm"
+                    className="h-9 shrink-0 rounded-xl px-3 text-xs"
+                    onClick={() => {
+                      voiceCtx.startNewConversation();
+                      setView("hub");
+                    }}
+                  >
+                    <Plus className="size-3.5" /> New chat
+                  </Button>
+                </div>
+
+                {allTopics.length > 0 && (
+                  <p className="px-1 text-[11px] text-muted-foreground">
+                    Tap any chat to pick up right where you left off — BuddyX remembers it in text
+                    and voice.
+                  </p>
+                )}
+
+                {groups.length > 0 ? (
+                  <div className="space-y-3">
+                    {groups.map((group) => (
+                      <section key={group.label} className="space-y-1">
+                        <h2 className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          {group.label}
+                        </h2>
+                        <div className="divide-y divide-border/60 overflow-hidden rounded-2xl border bg-card/55">
+                          {group.items.map((t) => {
+                            const isActive = t.id === topicId;
+                            return (
+                              <div
+                                key={t.id}
+                                className={`group flex items-center gap-2 px-3 py-2 transition-colors ${
+                                  isActive ? "bg-primary/10" : "hover:bg-muted/40"
+                                }`}
+                              >
+                                <MessageSquare
+                                  className={`size-3.5 shrink-0 ${
+                                    isActive ? "text-primary" : "text-muted-foreground/70"
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                                  onClick={() => {
+                                    setTopicId(t.id);
+                                    setView("hub");
+                                  }}
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <span className="truncate text-[13px] font-medium text-foreground group-hover:text-primary">
+                                      {cleanTopicTitle(t.title)}
+                                    </span>
+                                    {isActive && (
+                                      <span className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-[9px] font-semibold text-primary">
+                                        Active
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                                    {formatCompactRelativeTime(t.updated_at)}
+                                  </span>
+                                </button>
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  className="size-7 shrink-0 text-muted-foreground opacity-70 hover:text-destructive hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                                  aria-label={`Delete conversation ${t.title}`}
+                                  onClick={() => void deleteTopic(t.id)}
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed bg-card/40 px-4 py-8 text-center">
+                    <History className="size-6 text-muted-foreground/70" />
+                    <p className="text-sm font-medium text-foreground">
+                      {query ? "No matching chats" : "No past chats yet"}
+                    </p>
+                    <p className="max-w-xs text-xs text-muted-foreground">
+                      {query
+                        ? "Try a different keyword or start a new chat."
+                        : "Start talking or typing with BuddyX and your conversations will appear here neatly."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            );
+          })()
         ) : isCenteredVoiceHome ? (
           <div className="buddy-panel-enter mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center px-4 py-6">
             <AssistantVoice name={name} showAvatar={settings.avatar} compact={device.isMobile} />

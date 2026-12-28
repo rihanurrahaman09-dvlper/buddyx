@@ -252,8 +252,8 @@ describe("BuddyX AI, Wake Mode & Top Bar upgrades", () => {
     expect(classifyChatModelTier("hi buddy")).toBe("low");
     expect(classifyChatModelTier("take a screenshot")).toBe("low");
     expect(classifyChatModelTier("latest news today")).toBe("high");
-    expect(CHAT_LOW_MODEL).toBe("gemini-3.5-flash-lite");
-    expect(CHAT_HIGH_MODEL).toBe("gemini-4-hydrogen");
+    expect(CHAT_LOW_MODEL).toBe("gemini-3.5-flash");
+    expect(CHAT_HIGH_MODEL).toBe("gemini-4-helium");
 
     const assistantVoiceSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/AssistantVoice.tsx"),

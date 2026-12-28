@@ -82,12 +82,110 @@ export function isDuplicateMemoryContent(
 }
 
 const PERSONAL_ADVICE_OR_STUDY_RE =
-  /\b(exam|test|study|studying|class|grade|school|college|university|subject|weak|strong|goal|medicine|meds|allergy|doctor|routine|sleep|wake|advice|always|never|prefer|favorite|favourite|live in|born|birthday|bday|name is|call me|remember)\b/i;
+  /\b(exam|test|study|studying|class|grade|school|college|university|subject|weak|strong|goal|medicine|meds|allergy|doctor|routine|sleep|wake|advice|always|never|prefer|favorite|favourite|live in|born|birthday|bday|name is|call me|remember|friend|brother|sister|mom|mother|dad|father|family|teacher|boss|job|work|project|plan|trip|meeting|buy|need to|want to|love|hate|dislike|like to|habit|schedule|deadline|phone|number|address|email|city|country|language|result|score|marks|cgpa|gpa|password|save|note|memory|মনে|সেভ|মেমোরি|পছন্দ|পরীক্ষা|পড়া)\b/i;
+
+const EXPLICIT_MEMORY_PATTERNS: Array<{
+  re: RegExp;
+  tag: "PERMANENT" | "ADVICE" | "GENERAL";
+}> = [
+  {
+    re: /^(?:please\s+)?(?:hey\s+buddyx[,\s]+)?(?:set|save|store|put|add|keep)\s+(?:it|this|that)?\s*(?:in|into|to)\s+(?:your\s+)?(?:permanent\s+)?memory(?:\s+permanently)?[\s:,-]*(.+)$/i,
+    tag: "PERMANENT",
+  },
+  {
+    re: /^(?:please\s+)?(?:hey\s+buddyx[,\s]+)?(?:remember|always\s+remember|never\s+forget|don'?t\s+forget)\s+(?:that|this|me\s+that|to)?[\s:,-]*(.+)$/i,
+    tag: "PERMANENT",
+  },
+  {
+    re: /^(?:please\s+)?(?:hey\s+buddyx[,\s]+)?(?:keep\s+(?:this|that|it)?\s*in\s+mind|note\s+that|make\s+a\s+note(?:\s+that)?|save\s+this\s+fact)[\s:,-]*(.+)$/i,
+    tag: "PERMANENT",
+  },
+  {
+    re: /^(?:please\s+)?(?:hey\s+buddyx[,\s]+)?(?:from\s+now\s+on|always\s+when\s+i|remember\s+my\s+rule)[\s:,-]*(.+)$/i,
+    tag: "ADVICE",
+  },
+  {
+    re: /^(?:দয়া করে\s+)?(?:মনে রেখো|মনে রাখো|মেমোরিতে সেভ করো|মেমোরিতে রাখো|সেভ করে রাখো)(?:\s+যে)?[\s:,-]*(.+)$/i,
+    tag: "PERMANENT",
+  },
+];
+
+const INLINE_EXPLICIT_MEMORY_RE =
+  /(.+?)[,.;\s]+(?:please\s+)?(?:remember\s+(?:it|this|that)|set\s+(?:it|this|that)\s+in\s+(?:your\s+)?memory|save\s+(?:it|this|that)\s+(?:to|in)\s+(?:your\s+)?memory|keep\s+(?:it|this|that)\s+in\s+mind|don'?t\s+forget\s+(?:it|this|that)|মেমোরিতে\s+সেভ\s+করো|মনে\s+রেখো)[!?. ]*$/i;
+
+const BARE_MEMORY_COMMAND_RE =
+  /^(?:please\s+)?(?:remember\s+(?:it|this|that)|set\s+(?:it|this|that)\s+in\s+(?:your\s+)?memory|save\s+(?:it|this|that)\s+(?:to|in)\s+(?:your\s+)?memory|keep\s+(?:it|this|that)\s+in\s+mind|don'?t\s+forget\s+(?:it|this|that)|মেমোরিতে\s+সেভ\s+করো|মনে\s+রেখো)[!?. ]*$/i;
+
+export type ExplicitMemoryRequest = {
+  content: string;
+  tag: "PERMANENT" | "ADVICE" | "GENERAL";
+  fromPreviousTurn: boolean;
+};
+
+/**
+ * Deterministically detects when the user explicitly asks BuddyX to save something
+ * to memory ("remember that...", "set it in memory...", "don't forget...", Bangla).
+ * Also handles bare references ("remember that", "set it in memory") by returning
+ * `fromPreviousTurn: true` with the fallback snippet when provided.
+ */
+export function extractExplicitMemoryRequest(
+  userText: string,
+  previousUserText?: string | null,
+): ExplicitMemoryRequest | null {
+  const clean = userText.trim();
+  if (!clean) return null;
+
+  for (const { re, tag } of EXPLICIT_MEMORY_PATTERNS) {
+    const match = clean.match(re);
+    const body = match?.[1]?.replace(/^(?:it|this|that)\s*(?:is|means)?[\s:,-]*/i, "").trim();
+    if (body && body.length >= 4 && !/^(it|this|that|everything)$/i.test(body)) {
+      return {
+        content: body.replace(/[.! ]+$/, "").slice(0, 400),
+        tag,
+        fromPreviousTurn: false,
+      };
+    }
+  }
+
+  const inlineMatch = clean.match(INLINE_EXPLICIT_MEMORY_RE);
+  const inlineBody = inlineMatch?.[1]?.trim();
+  if (inlineBody && inlineBody.length >= 4) {
+    return {
+      content: inlineBody.replace(/[.!?,; ]+$/, "").slice(0, 400),
+      tag: "PERMANENT",
+      fromPreviousTurn: false,
+    };
+  }
+
+  if (BARE_MEMORY_COMMAND_RE.test(clean) && previousUserText) {
+    const prev = previousUserText.trim();
+    if (prev.length >= 4 && !BARE_MEMORY_COMMAND_RE.test(prev)) {
+      return {
+        content: prev.slice(0, 400),
+        tag: "PERMANENT",
+        fromPreviousTurn: true,
+      };
+    }
+  }
+
+  return null;
+}
+
+const NEW_CONVERSATION_INTENT_RE =
+  /^(?:hey\s+buddyx[,\s]+)?(?:please\s+)?(?:(?:start|open|begin|create|make)\s+(?:a\s+)?(?:new|fresh)\s+(?:conversation|chat|session|topic)|new\s+(?:conversation|chat|session)|fresh\s+(?:conversation|chat|start)|start\s+fresh|start\s+over(?:\s+with\s+a\s+new\s+(?:chat|conversation))?|reset\s+(?:this|the)\s+(?:conversation|chat)|নতুন\s+(?:চ্যাট|কথা|কথোপকথন)(?:\s+শুরু\s+করো)?)[!?. ]*$/i;
+
+export function isNewConversationIntent(userText: string): boolean {
+  const clean = userText.trim();
+  if (!clean) return false;
+  return NEW_CONVERSATION_INTENT_RE.test(clean);
+}
 
 export function shouldAttemptAutoMemory(userText: string): boolean {
   const clean = userText.trim();
-  if (clean.length < 8) return false;
+  if (clean.length < 6) return false;
   if (TRIVIAL_CHAT_RE.test(clean)) return false;
+  if (isNewConversationIntent(clean)) return false;
+  if (extractExplicitMemoryRequest(clean)) return true;
   if (MEDIA_OR_CONTROL_RE.test(clean) && !PERSONAL_ADVICE_OR_STUDY_RE.test(clean)) return false;
   if (
     PURE_GENERIC_QUERY_RE.test(clean) &&
@@ -97,6 +195,6 @@ export function shouldAttemptAutoMemory(userText: string): boolean {
     return false;
   }
   return (
-    clean.length >= 12 || PERSONAL_PRONOUN_RE.test(clean) || PERSONAL_ADVICE_OR_STUDY_RE.test(clean)
+    clean.length >= 10 || PERSONAL_PRONOUN_RE.test(clean) || PERSONAL_ADVICE_OR_STUDY_RE.test(clean)
   );
 }

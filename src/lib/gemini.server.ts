@@ -112,6 +112,52 @@ export function markGoogleSearchRateLimited(durationMs = 5 * 60_000): void {
   googleSearchCooldownUntil = Date.now() + durationMs;
 }
 
+const modelCooldowns = new Map<string, number>();
+
+export function isModelOnCooldown(model: string): boolean {
+  const until = modelCooldowns.get(model) ?? 0;
+  if (until <= Date.now()) {
+    modelCooldowns.delete(model);
+    return false;
+  }
+  return true;
+}
+
+export function markModelCooldown(model: string, durationMs = 60_000): void {
+  modelCooldowns.set(model, Date.now() + durationMs);
+}
+
+export function cooldownDurationForError(error: unknown): number {
+  const status = extractErrorStatus(error);
+  const message = extractErrorMessage(error);
+  if (isRateLimitError(error)) return 2 * 60_000;
+  if (status === 404 || /not found|no longer available/i.test(message)) return 10 * 60_000;
+  if (status === 503 || status === 502 || status === 504 || /timeout|high demand/i.test(message)) {
+    return 45_000;
+  }
+  return 20_000;
+}
+
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label = "Gemini request",
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function isRetryableGeminiError(error: unknown): boolean {
   const status = extractErrorStatus(error);
   const message = extractErrorMessage(error);

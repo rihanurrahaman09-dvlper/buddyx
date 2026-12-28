@@ -376,4 +376,6 @@ export type BuddyAction =
     }
   | { kind: "focus"; command: "start" | "pause" | "reset"; minutes?: number; task?: string }
   | { kind: "voice_control"; command: "start" | "stop" | "mute" | "unmute" | "sleep" }
+  | { kind: "new_conversation" }
+  | { kind: "topic_sync"; topicId: string; title?: string }
   | { kind: "deleted"; target: string };

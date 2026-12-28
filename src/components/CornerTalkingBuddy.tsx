@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
 import { readClipboardImageFromNavigator } from "@/lib/vision-capture";
 import { readStoredWakeConsent, writeStoredWakeConsent } from "@/lib/wake-word";
+import { InlineCameraFacePanel } from "@/vision/components/InlineCameraFacePanel";
 import { BuddyAvatar } from "./BuddyAvatar";
 import { MediaPlayer } from "./MediaPlayer";
 import { VoiceWave } from "./VoiceWave";
@@ -72,10 +73,12 @@ export function CornerTalkingBuddy() {
     fullViewVisible,
     visualMode,
     visualStream,
+    visualCameraFacing,
     visualImagePreview,
     screenFallbackOpen,
     setScreenFallbackOpen,
     startVisualMode,
+    flipVisualCamera,
     shareScreenImage,
     stopVisualMode,
     startVoice,
@@ -192,7 +195,7 @@ export function CornerTalkingBuddy() {
     return (
       <>
         <div className="buddy-panel-enter fixed right-4 bottom-16 z-40 flex flex-col items-end gap-1.5 md:bottom-4">
-          <div className="flex items-center gap-1.5 rounded-full border border-border bg-card/95 py-1.5 pr-1.5 pl-1.5 shadow-sm backdrop-blur-xl">
+          <div className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-card/95 py-1.5 pr-1.5 pl-1.5 shadow-glow backdrop-blur-xl">
             <button
               type="button"
               onClick={startVoice}
@@ -645,56 +648,66 @@ export function CornerTalkingBuddy() {
             }}
           />
 
-          {voice.status === "connected" && (visualStream || visualImagePreview) && visualMode && (
-            <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-background/70 p-1.5">
-              <div className="flex items-center gap-2">
-                {visualStream ? (
-                  <video
-                    ref={miniVisualRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="h-10 w-16 rounded-lg border bg-black object-cover"
-                  />
-                ) : (
-                  <img
-                    src={visualImagePreview ?? undefined}
-                    alt="Shared screen snapshot"
-                    className="h-10 w-16 rounded-lg border bg-black object-cover"
-                  />
-                )}
-                <span className="text-[11px] font-medium text-primary">
-                  {visualMode === "camera"
-                    ? "Live Cam on"
-                    : visualImagePreview
-                      ? "Snapshot shared"
-                      : "Screen shared"}
-                </span>
-              </div>
-              <div className="flex items-center gap-1">
-                {visualImagePreview && visualMode === "screen" && (
+          {voice.status === "connected" && visualStream && visualMode === "camera" && (
+            <div className="mt-2">
+              <InlineCameraFacePanel
+                compact
+                stream={visualStream}
+                facingMode={visualCameraFacing}
+                onFlipCamera={() => void flipVisualCamera()}
+                onStopCamera={stopVisualMode}
+              />
+            </div>
+          )}
+
+          {voice.status === "connected" &&
+            (visualStream || visualImagePreview) &&
+            visualMode === "screen" && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-background/70 p-1.5">
+                <div className="flex items-center gap-2">
+                  {visualStream ? (
+                    <video
+                      ref={miniVisualRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className="h-10 w-16 rounded-lg border bg-black object-cover"
+                    />
+                  ) : (
+                    <img
+                      src={visualImagePreview ?? undefined}
+                      alt="Shared screen snapshot"
+                      className="h-10 w-16 rounded-lg border bg-black object-cover"
+                    />
+                  )}
+                  <span className="text-[11px] font-medium text-primary">
+                    {visualImagePreview ? "Snapshot shared" : "Screen shared"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {visualImagePreview && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => void handleMiniPasteScreen()}
+                    >
+                      Paste
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="sm"
-                    variant="outline"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() => void handleMiniPasteScreen()}
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px] text-destructive"
+                    onClick={stopVisualMode}
                   >
-                    Paste
+                    Stop
                   </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-6 px-2 text-[11px] text-destructive"
-                  onClick={stopVisualMode}
-                >
-                  Stop
-                </Button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
           {voice.status === "connected" && screenFallbackOpen && (
             <div className="mt-2 rounded-xl border border-amber-500/35 bg-background/85 p-2 text-left">

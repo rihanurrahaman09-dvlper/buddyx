@@ -342,12 +342,17 @@ type LiveVoiceContextValue = {
   setFullViewVisible: (visible: boolean) => void;
   visualMode: "camera" | "screen" | null;
   visualStream: MediaStream | null;
+  visualCameraFacing: "user" | "environment";
   visualImagePreview: string | null;
   screenFallbackOpen: boolean;
   setScreenFallbackOpen: (open: boolean) => void;
   startVisualMode: (mode: "camera" | "screen") => Promise<void>;
+  flipVisualCamera: () => Promise<void>;
   shareScreenImage: (file: Blob) => Promise<boolean>;
   stopVisualMode: () => void;
+  activeTopicId: string | null;
+  setActiveTopicId: (topicId: string | null) => void;
+  startNewConversation: () => void;
   startVoice: () => void;
   stopVoice: () => void;
   pauseVoice: () => void;
@@ -436,8 +441,10 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
   const [hasReusableScreenPermission, setHasReusableScreenPermission] = useState(false);
   const [visualMode, setVisualMode] = useState<"camera" | "screen" | null>(null);
   const [visualStream, setVisualStream] = useState<MediaStream | null>(null);
+  const [visualCameraFacing, setVisualCameraFacing] = useState<"user" | "environment">("user");
   const [visualImagePreview, setVisualImagePreview] = useState<string | null>(null);
   const [screenFallbackOpen, setScreenFallbackOpen] = useState(false);
+  const [activeTopicId, setActiveTopicIdState] = useState<string | null>(null);
   const [focusControlRequest, setFocusControlRequest] = useState<{
     id: number;
     command: "start" | "pause" | "reset";
@@ -490,6 +497,8 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
   const deviceCapabilities = useMemo(() => detectDeviceCaptureCapabilities(), []);
   const voiceRef = useRef<ReturnType<typeof useLiveVoice> | null>(null);
   const voiceTopicIdRef = useRef<string | null>(null);
+  const captionsRef = useRef<VoiceCaption[]>([]);
+  const visualCameraFacingRef = useRef<"user" | "environment">("user");
   const wakeRef = useRef<ReturnType<typeof useWakeWord> | null>(null);
   const wakeAutoStartedRef = useRef(false);
   const focusAutoMusicRef = useRef(focusAutoMusic);
@@ -2345,6 +2354,21 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
           } else {
             executeVoiceControl(action.command);
           }
+        } else if (action?.kind === "topic_sync") {
+          if (action.topicId) {
+            voiceTopicIdRef.current = action.topicId;
+            setActiveTopicIdState(action.topicId);
+            void queryClient.invalidateQueries({ queryKey: ["topics"] });
+            void queryClient.invalidateQueries({ queryKey: ["messages", action.topicId] });
+          }
+        } else if (action?.kind === "new_conversation") {
+          voiceTopicIdRef.current = null;
+          setActiveTopicIdState(null);
+          setCaptions([]);
+          captionsRef.current = [];
+          setDraft(null);
+          setLiveNews(null);
+          toast.info("Started a fresh conversation.");
         } else if (action?.kind === "news") {
           setLiveNews(action);
           if (action.articles.length > 0) {
@@ -2519,6 +2543,30 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
     return visualImageBase64Ref.current ?? undefined;
   }, []);
 
+  useEffect(() => {
+    captionsRef.current = captions;
+  }, [captions]);
+
+  const setActiveTopicId = useCallback((nextTopicId: string | null) => {
+    const normalized = nextTopicId && nextTopicId.trim().length > 0 ? nextTopicId.trim() : null;
+    const changed = voiceTopicIdRef.current !== normalized;
+    voiceTopicIdRef.current = normalized;
+    setActiveTopicIdState(normalized);
+    if (changed) {
+      setCaptions([]);
+      captionsRef.current = [];
+    }
+  }, []);
+
+  const startNewConversation = useCallback(() => {
+    voiceTopicIdRef.current = null;
+    setActiveTopicIdState(null);
+    setCaptions([]);
+    captionsRef.current = [];
+    setDraft(null);
+    setLiveNews(null);
+  }, []);
+
   const voice = useLiveVoice({
     onEvent,
     captureFreshVideoFrame: captureFreshLiveFrame,
@@ -2527,9 +2575,18 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
       if (!user) throw new Error("Please sign in again.");
       const token = await getCurrentFirebaseIdToken();
       if (!token) throw new Error("Please sign in again.");
+      const recentTurns = captionsRef.current
+        .slice(-12)
+        .filter((c) => c.text.trim().length > 0)
+        .map((c) => ({
+          role: c.speaker === "user" ? ("user" as const) : ("assistant" as const),
+          text: c.text.trim().slice(0, 400),
+        }));
       return {
         token,
         tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(voiceTopicIdRef.current ? { topicId: voiceTopicIdRef.current } : {}),
+        ...(recentTurns.length > 0 ? { recentTurns } : {}),
       };
     },
     sendAudioTurn: async ({ audioBase64, tz, imageBase64 }) => {
@@ -2546,6 +2603,7 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
       }
       if (res.topicId) {
         voiceTopicIdRef.current = res.topicId;
+        setActiveTopicIdState(res.topicId);
         void queryClient.invalidateQueries({ queryKey: ["topics"] });
         void queryClient.invalidateQueries({ queryKey: ["messages", res.topicId] });
       }
@@ -2577,8 +2635,8 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
     manualVoiceStopRef.current = false;
     pausedRef.current = false;
     setPaused(false);
-    voiceTopicIdRef.current = null;
-    setCaptions([]);
+    // Preserve active conversation topic & recent captions across sleep -> wake!
+    // Only startNewConversation() or explicit "start a new conversation" resets them.
     setDraft(null);
     setLiveNews(null);
     setUsage(null);
@@ -2826,7 +2884,7 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
           }
           try {
             stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: "environment" },
+              video: { facingMode: visualCameraFacingRef.current },
               audio: false,
             });
           } catch {
@@ -2903,6 +2961,27 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
     [stopVisualMode, voice.status],
   );
   startVisualModeRef.current = startVisualMode;
+
+  const flipVisualCamera = useCallback(async () => {
+    const nextFacing = visualCameraFacingRef.current === "user" ? "environment" : "user";
+    visualCameraFacingRef.current = nextFacing;
+    setVisualCameraFacing(nextFacing);
+    if (visualModeRef.current !== "camera") return;
+    try {
+      const nextStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: nextFacing },
+        audio: false,
+      });
+      const prevStream = visualStreamRef.current;
+      const [track] = nextStream.getVideoTracks();
+      track?.addEventListener("ended", () => stopVisualMode());
+      visualStreamRef.current = nextStream;
+      setVisualStream(nextStream);
+      prevStream?.getTracks().forEach((t) => t.stop());
+    } catch {
+      toast.error("Could not switch camera on this device.");
+    }
+  }, [stopVisualMode]);
 
   // Auto-stop visual stream if voice disconnects
   useEffect(() => {
@@ -3174,12 +3253,17 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
       setFullViewVisible,
       visualMode,
       visualStream,
+      visualCameraFacing,
       visualImagePreview,
       screenFallbackOpen,
       setScreenFallbackOpen,
       startVisualMode,
+      flipVisualCamera,
       shareScreenImage,
       stopVisualMode,
+      activeTopicId,
+      setActiveTopicId,
+      startNewConversation,
       startVoice,
       stopVoice,
       pauseVoice,
@@ -3276,11 +3360,16 @@ export function LiveVoiceProvider({ children }: { children: ReactNode }) {
       fullViewVisible,
       visualMode,
       visualStream,
+      visualCameraFacing,
       visualImagePreview,
       screenFallbackOpen,
       startVisualMode,
+      flipVisualCamera,
       shareScreenImage,
       stopVisualMode,
+      activeTopicId,
+      setActiveTopicId,
+      startNewConversation,
       startVoice,
       stopVoice,
       pauseVoice,

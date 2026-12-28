@@ -30,10 +30,12 @@ export function CameraView({
   onRetry,
 }: CameraViewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoNode, setVideoNode] = useState<HTMLVideoElement | null>(null);
   const [nativeRatio, setNativeRatio] = useState<string>("16 / 9");
 
   useEffect(() => {
     const el = videoRef.current;
+    setVideoNode(el);
     onAttachVideo(el);
     if (el && cameraStream) {
       el.srcObject = cameraStream;
@@ -87,6 +89,9 @@ export function CameraView({
             ownerVerified={ownerVerified}
             mirrored={mirrored}
             showDebugScore={debugScores}
+            showLandmarks={true}
+            videoEl={videoNode}
+            fit="contain"
           />
           {modelHealth.detector === "loading" && (
             <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/85 px-2.5 py-1 text-[11px] font-medium text-foreground">

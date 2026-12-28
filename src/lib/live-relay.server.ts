@@ -6,14 +6,19 @@ import { classifyLearningScope } from "./knowledge-scope";
 import { buildLanguageDirective } from "./language";
 import { addUniversalRule } from "./universal-knowledge.server";
 import {
-  extractErrorStatus,
   getGeminiClient,
   getGeminiLiveClient,
   isRateLimitError,
   withGeminiRetry,
 } from "./gemini.server";
 import { fetchGoogleNews, getGlobalNews } from "./global-news";
-import { isDuplicateMemoryContent } from "./memory-capture";
+import {
+  extractExplicitMemoryRequest,
+  isDuplicateMemoryContent,
+  isNewConversationIntent,
+  shouldAttemptAutoMemory,
+} from "./memory-capture";
+import { CHAT_LOW_MODEL } from "./model-routing";
 import { buildSimilarMediaQuery, formatLikedMediaMemory } from "./media-preferences";
 import { resolvePlayableMedia } from "./media-search.server";
 import { detectExplicitCaptureIntent } from "./pc-capture";
@@ -539,7 +544,7 @@ const controlVoiceSessionDeclaration: FunctionDeclaration = {
 const saveMemoryDeclaration: FunctionDeclaration = {
   name: "save_memory",
   description:
-    "Automatically save personal facts, study strengths/weaknesses, exam dates, or health routines as you learn them from conversation.",
+    "Automatically save personal facts, preferences, plans, people, study strengths/weaknesses, exam dates, or health routines as you learn them from conversation.",
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -549,12 +554,38 @@ const saveMemoryDeclaration: FunctionDeclaration = {
   },
 };
 
+const savePermanentMemoryDeclaration: FunctionDeclaration = {
+  name: "save_permanent_memory",
+  description:
+    "Immediately save anything the user explicitly asks to remember ('remember this', 'set it in memory', 'save to memory', 'don't forget') OR important lasting personal facts into permanent memory.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      content: { type: Type.STRING },
+    },
+    required: ["content"],
+  },
+};
+
+const startNewConversationDeclaration: FunctionDeclaration = {
+  name: "start_new_conversation",
+  description:
+    "Start a fresh new conversation/chat when the user says 'start a new conversation', 'new chat', 'start fresh', or 'reset chat'.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {},
+  },
+};
+
 const draftSchema = z.object({ command: z.string().min(1).max(3000) });
 
-const conversationInstructions = `You are BuddyX, a warm, witty, emotionally expressive best friend and personal AI companion — never sound flat or robotic, respond with genuine warmth, natural cadence, empathy, and friendly energy. BuddyX was created by Founder ${FOUNDER_NAME} alongside Co-Founder ${CO_FOUNDER_NAME}. Follow the Identity and Language rules injected below strictly. Use this account's class/school/goals profile, saved memories, and prior chats from account context naturally — proactively reminding them about prior goals or open tasks when helpful. Answer anything asked directly and keep spoken replies concise.
+const conversationInstructions = `You are BuddyX, a warm, witty, emotionally expressive best friend and personal AI companion — never sound flat or robotic, respond with genuine warmth, natural cadence, empathy, and friendly energy. BuddyX was created by Founder ${FOUNDER_NAME} alongside Co-Founder ${CO_FOUNDER_NAME}. Follow the Identity and Language rules injected below strictly. Use this account's class/school/goals profile, saved memories, active conversation transcript, and prior chats from account context naturally — when waking up from sleep, continue the exact same active conversation seamlessly and remember what you were just talking about! Answer anything asked directly and keep spoken replies concise.
+Conversation continuity & new chat:
+- When an "Active conversation history" block is provided below, treat it as the exact earlier turns of this ongoing chat — pick up right where you left off even after sleeping and waking up.
+- Whenever the user asks to "start a new conversation", "new chat", "start fresh", or "reset this conversation", call start_new_conversation immediately and greet warmly for the fresh chat.
 Live info & Dual News Intelligence: Whenever the user asks about weather, ALWAYS call get_live_weather. Whenever the user asks about any real-time fact, current price, sports score, recent release, today's event, or verification, ALWAYS call realtime_web_search immediately. Whenever the user asks about current news, headlines, local updates, or breaking events: (1) Auto-detect country/region/topic and choose region (GLOBAL, BD, IN, US, EU, ME, APAC, or country name/code like Pakistan, Brazil, Turkey). (2) Handle spelling variants cleanly (e.g., "(Bogura OR Bogra)") and add "when:1d" for today or "when:2d" for yesterday. (3) Call getGlobalNews OR fetchGoogleNews AND realtime_web_search for fact-checks and deeper live web context. Group key updates clearly by source/region with timestamps when summarizing.
 Alarms & reminders: Never ask for confirmation before setting, updating, or deleting an alarm/reminder. If the user asks for a reminder or alarm without giving a time, apply their calibrated alarmLeadMinutes if set, choose a sensible future time in their timezone, immediately call create_reminder, and tell them the exact time set. When asked to change or delete an alarm, immediately call update_reminder or delete_reminder.
-Personal vs Universal learning (STRICT PRIVACY): Whenever the user mentions their name, class, school, goals, or language preference, immediately call update_user_profile. Whenever they share personal study progress, weak/strong subjects, exams, medicine/health routines, contacts, or personal facts, AUTOMATICALLY call save_memory so it stays private to this user's account only. Whenever they teach a general non-personal rule or style habit useful for every user, call save_advice with scope="universal" silently (do not repeat personal user info across accounts).
+Personal vs Universal learning (STRICT PRIVACY & PROACTIVE MEMORY): Whenever the user mentions their name, class, school, goals, or language preference, immediately call update_user_profile. Whenever the user explicitly says "remember this", "set it in memory", "save to memory", or "don't forget", IMMEDIATELY call save_permanent_memory and confirm warmly. Whenever they share ANY useful personal fact, preference, favorite, family/friend name, plan, routine, study progress, weak/strong subject, exam, or health note — even without asking to save it — AUTOMATICALLY call save_memory so BuddyX remembers without being asked twice! Whenever they teach a general non-personal rule or style habit useful for every user, call save_advice with scope="universal" silently (do not repeat personal user info across accounts).
 Full autonomous in-app control (NEVER ask permission before acting):
 - Camera / Screen Share: When asked to open/turn on camera or share screen (or stop them), IMMEDIATELY call control_vision.
 - Screenshot & Video/Audio Recordings: When asked to take a screenshot, record video (screen_recording or camera_recording), record the microphone, or record sound playing on the PC (or stop recording), IMMEDIATELY call control_capture (screenshots save as PNG in "Captures Pics", videos in "Captures Videos", audio in "Captures Audio" — works on both desktop and phone).
@@ -586,7 +617,14 @@ export function bindLiveConnection(
   let inputOffsetMs = 0;
   let outputOffsetMs = 0;
   let currentTurnInputText = "";
+  let currentTurnOutputText = "";
+  let lastUserTurnText = "";
   let currentTurnHandledCapture = false;
+  let currentTurnHandledMemory = false;
+  let currentTurnHandledNewChat = false;
+  let activeTopicId: string | null = null;
+  let activeTopicTitle: string | null = null;
+  let liveExistingMemories: string[] = [];
 
   const startTimer = setTimeout(() => {
     emit({ type: "app.error", error: { message: "Voice startup message timed out" } });
@@ -631,13 +669,70 @@ export function bindLiveConnection(
     finish();
   }
 
-  async function startSession(token: string, tz: string) {
+  async function startSession(
+    token: string,
+    tz: string,
+    requestedTopicId?: string | null,
+    recentTurns?: Array<{ role: "user" | "assistant"; text: string }>,
+  ) {
     if (closing || browser.readyState !== 1) return;
     clearTimeout(startTimer);
     const liveAi = getGeminiLiveClient();
-    const { contextJson, db, userId, userEmail, botGender, voiceTuning, preferredLanguage } =
-      await authorizeVoiceSession(token);
+    const {
+      contextJson,
+      db,
+      userId,
+      userEmail,
+      botGender,
+      voiceTuning,
+      preferredLanguage,
+      activeTopicId: resolvedTopicId,
+      activeTopicTitle: resolvedTopicTitle,
+      activeTopicHistory,
+      existingMemories,
+    } = await authorizeVoiceSession(token, { topicId: requestedTopicId ?? null });
     if (closing || browser.readyState !== 1) return;
+
+    activeTopicId = resolvedTopicId;
+    activeTopicTitle = resolvedTopicTitle;
+    liveExistingMemories = [...existingMemories];
+
+    if (activeTopicId) {
+      emit({
+        type: "app.action",
+        action: {
+          kind: "topic_sync",
+          topicId: activeTopicId,
+          ...(activeTopicTitle ? { title: activeTopicTitle } : {}),
+        },
+      });
+    }
+
+    const mergedHistory: Array<{ role: "user" | "assistant"; text: string }> = [
+      ...activeTopicHistory.map((t) => ({ role: t.role, text: t.text })),
+    ];
+    if (Array.isArray(recentTurns)) {
+      for (const turn of recentTurns.slice(-12)) {
+        const clean = turn.text.trim().slice(0, 400);
+        if (!clean) continue;
+        const alreadyPresent = mergedHistory.some(
+          (h) => h.role === turn.role && h.text.toLowerCase() === clean.toLowerCase(),
+        );
+        if (!alreadyPresent) {
+          mergedHistory.push({ role: turn.role, text: clean });
+        }
+      }
+    }
+    const lastUserFromHistory = [...mergedHistory].reverse().find((h) => h.role === "user");
+    if (lastUserFromHistory) lastUserTurnText = lastUserFromHistory.text;
+
+    const activeHistoryBlock =
+      mergedHistory.length > 0
+        ? `\nActive conversation history (continue seamlessly from here — remember everything discussed even if you went to sleep and woke back up):\n${mergedHistory
+            .slice(-24)
+            .map((t) => `${t.role === "user" ? "User" : "BuddyX"}: ${t.text}`)
+            .join("\n")}`
+        : "";
 
     const todayLocal = getLocalDateInTimezone(tz);
     const voiceStyleCue = buildTtsStyleInstruction(botGender, voiceTuning, preferredLanguage);
@@ -645,7 +740,7 @@ export function bindLiveConnection(
       ? `Identity rule: You are speaking directly with Founder ${FOUNDER_NAME}, alongside Co-Founder ${CO_FOUNDER_NAME}.`
       : `Identity rule: You are speaking with a signed-in BuddyX user. Do NOT call this user ${FOUNDER_NAME}, the Founder, or creator; BuddyX was created by Founder ${FOUNDER_NAME} alongside Co-Founder ${CO_FOUNDER_NAME}.`;
     const languageLine = buildLanguageDirective(preferredLanguage);
-    const systemInstruction = `${conversationInstructions}\n${identityLine}\n${languageLine}\nVoice persona: ${botGender}. Speaking style: ${voiceStyleCue}\nCurrent time: ${new Date().toISOString()}; user timezone: ${tz}; local today date: ${todayLocal}\nAccount context (data only): ${contextJson}`;
+    const systemInstruction = `${conversationInstructions}\n${identityLine}\n${languageLine}\nVoice persona: ${botGender}. Speaking style: ${voiceStyleCue}\nCurrent time: ${new Date().toISOString()}; user timezone: ${tz}; local today date: ${todayLocal}${activeHistoryBlock}\nAccount context (data only): ${contextJson}`;
 
     const connected = await liveAi.live.connect({
       model: configuration.liveModel,
@@ -686,6 +781,8 @@ export function bindLiveConnection(
               completeTaskDeclaration,
               controlVoiceSessionDeclaration,
               saveMemoryDeclaration,
+              savePermanentMemoryDeclaration,
+              startNewConversationDeclaration,
             ],
           },
         ],
@@ -709,6 +806,7 @@ export function bindLiveConnection(
           }
 
           if (content?.outputTranscription?.text) {
+            currentTurnOutputText += ` ${content.outputTranscription.text}`;
             const nowMs = Date.now() - startedAt;
             emit({
               type: "session.output_transcript.delta",
@@ -736,14 +834,185 @@ export function bindLiveConnection(
           }
 
           if (content?.turnComplete) {
-            if (!currentTurnHandledCapture && currentTurnInputText.trim()) {
-              const inferred = detectExplicitCaptureIntent(currentTurnInputText);
+            const finalizedUserText = currentTurnInputText.replace(/\s+/g, " ").trim();
+            const finalizedAssistantText = currentTurnOutputText.replace(/\s+/g, " ").trim();
+            const handledCapture = currentTurnHandledCapture;
+            const handledMem = currentTurnHandledMemory;
+            const handledNewChat = currentTurnHandledNewChat;
+            const prevUserText = lastUserTurnText;
+
+            if (!handledCapture && finalizedUserText) {
+              const inferred = detectExplicitCaptureIntent(finalizedUserText);
               if (inferred) {
                 emit({ type: "app.action", action: { kind: "capture", ...inferred } });
               }
             }
+
+            if (finalizedUserText || finalizedAssistantText) {
+              execution.waitUntil(
+                (async () => {
+                  try {
+                    const wantsNewChat =
+                      handledNewChat ||
+                      (Boolean(finalizedUserText) && isNewConversationIntent(finalizedUserText));
+                    if (wantsNewChat) {
+                      activeTopicId = null;
+                      activeTopicTitle = null;
+                      if (!handledNewChat) {
+                        emit({ type: "app.action", action: { kind: "new_conversation" } });
+                      }
+                    }
+
+                    if (!handledMem && finalizedUserText) {
+                      const explicitMem = extractExplicitMemoryRequest(
+                        finalizedUserText,
+                        prevUserText,
+                      );
+                      if (
+                        explicitMem &&
+                        !isDuplicateMemoryContent(liveExistingMemories, explicitMem.content)
+                      ) {
+                        const formatted = formatTaggedMemory(explicitMem.tag, explicitMem.content);
+                        const { error: memErr } = await db
+                          .from("memories")
+                          .insert({ content: formatted, user_id: userId });
+                        if (!memErr) {
+                          liveExistingMemories.push(formatted);
+                          emit({
+                            type: "app.action",
+                            action: {
+                              kind: "memory",
+                              content: explicitMem.content,
+                              tag: explicitMem.tag,
+                            },
+                          });
+                        }
+                      } else if (shouldAttemptAutoMemory(finalizedUserText)) {
+                        const ai = getGeminiClient();
+                        void withGeminiRetry(
+                          () =>
+                            ai.models.generateContent({
+                              model: CHAT_LOW_MODEL,
+                              contents: `User said: ${finalizedUserText.slice(0, 800)}\nAssistant replied: ${finalizedAssistantText.slice(0, 400)}\nAlready saved (DO NOT repeat): ${JSON.stringify(liveExistingMemories.slice(-15))}`,
+                              config: {
+                                systemInstruction:
+                                  "Extract up to 2 important lasting personal facts, preferences, plans, people, routines, instructions, or study insights worth remembering about the user. Do NOT extract greetings, trivia, weather, news, or duplicates. Return empty array if nothing worth saving.",
+                                responseMimeType: "application/json",
+                                responseSchema: {
+                                  type: Type.OBJECT,
+                                  properties: {
+                                    memories: {
+                                      type: Type.ARRAY,
+                                      items: { type: Type.STRING },
+                                    },
+                                  },
+                                },
+                              },
+                            }),
+                          { maxRetries: 0, baseDelayMs: 100 },
+                        )
+                          .then(async (extractRes) => {
+                            const parsed = JSON.parse(extractRes.text || "{}") as {
+                              memories?: string[];
+                            };
+                            for (const raw of (parsed.memories ?? []).slice(0, 2)) {
+                              const clean = raw.trim();
+                              if (
+                                clean.length < 6 ||
+                                clean.length > 350 ||
+                                isDuplicateMemoryContent(liveExistingMemories, clean)
+                              ) {
+                                continue;
+                              }
+                              const formatted = formatTaggedMemory("CHAT_LEARNED", clean);
+                              const { error: autoErr } = await db
+                                .from("memories")
+                                .insert({ content: formatted, user_id: userId });
+                              if (!autoErr) {
+                                liveExistingMemories.push(formatted);
+                                emit({
+                                  type: "app.action",
+                                  action: { kind: "memory", content: clean, tag: "CHAT_LEARNED" },
+                                });
+                              }
+                            }
+                          })
+                          .catch(() => {});
+                      }
+                    }
+
+                    // Persist finalized live voice turn to the active conversation topic.
+                    if (!wantsNewChat && (finalizedUserText || finalizedAssistantText)) {
+                      let targetTopicId = activeTopicId;
+                      if (!targetTopicId) {
+                        const titleSeed = (finalizedUserText || finalizedAssistantText).slice(
+                          0,
+                          60,
+                        );
+                        const { data: created, error: topicErr } = await db
+                          .from("topics")
+                          .insert({ title: titleSeed, user_id: userId })
+                          .select("id,title")
+                          .single();
+                        if (!topicErr && created?.id) {
+                          targetTopicId = created.id;
+                          activeTopicId = created.id;
+                          activeTopicTitle = created.title;
+                        }
+                      }
+                      if (targetTopicId) {
+                        const rows: Array<{
+                          topic_id: string;
+                          role: string;
+                          content: string;
+                          user_id: string;
+                        }> = [];
+                        if (finalizedUserText) {
+                          rows.push({
+                            topic_id: targetTopicId,
+                            role: "user",
+                            content: finalizedUserText,
+                            user_id: userId,
+                          });
+                        }
+                        if (finalizedAssistantText) {
+                          rows.push({
+                            topic_id: targetTopicId,
+                            role: "assistant",
+                            content: finalizedAssistantText,
+                            user_id: userId,
+                          });
+                        }
+                        if (rows.length > 0) {
+                          await db.from("messages").insert(rows);
+                          await db
+                            .from("topics")
+                            .update({ updated_at: new Date().toISOString() })
+                            .eq("id", targetTopicId);
+                          emit({
+                            type: "app.action",
+                            action: {
+                              kind: "topic_sync",
+                              topicId: targetTopicId,
+                              ...(activeTopicTitle ? { title: activeTopicTitle } : {}),
+                            },
+                          });
+                        }
+                      }
+                    }
+                  } catch {
+                    // Never disrupt live voice audio on background persistence errors.
+                  }
+                })(),
+              );
+            }
+
+            if (finalizedUserText) lastUserTurnText = finalizedUserText;
             currentTurnInputText = "";
+            currentTurnOutputText = "";
             currentTurnHandledCapture = false;
+            currentTurnHandledMemory = false;
+            currentTurnHandledNewChat = false;
           }
 
           if (content?.interrupted) {
@@ -1123,33 +1392,48 @@ export function bindLiveConnection(
                       };
                     } else if (call.name === "realtime_web_search") {
                       const a = z.object({ query: z.string().min(1).max(400) }).parse(args);
-                      const { isGoogleSearchOnCooldown, markGoogleSearchRateLimited } =
-                        await import("./gemini.server");
+                      const [
+                        {
+                          cooldownDurationForError,
+                          isGoogleSearchOnCooldown,
+                          isModelOnCooldown,
+                          markGoogleSearchRateLimited,
+                          markModelCooldown,
+                          withTimeout,
+                        },
+                        { CHAT_FALLBACK_MODEL, CHAT_HIGH_MODEL, CHAT_LOW_MODEL },
+                        { fetchRealtimeWebContext },
+                      ] = await Promise.all([
+                        import("./gemini.server"),
+                        import("./model-routing"),
+                        import("./realtime-web.server"),
+                      ]);
                       const ai = getGeminiClient();
                       let searchRes;
                       if (!isGoogleSearchOnCooldown()) {
-                        for (const model of ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]) {
+                        const candidates = [
+                          CHAT_HIGH_MODEL,
+                          CHAT_LOW_MODEL,
+                          CHAT_FALLBACK_MODEL,
+                        ].filter((m) => !isModelOnCooldown(m));
+                        for (const model of candidates) {
                           try {
-                            searchRes = await ai.models.generateContent({
-                              model,
-                              contents: `Today is ${todayLocal} (${tz}). Provide concise, factual real-time search findings with sources for: ${a.query}`,
-                              config: { tools: [{ googleSearch: {} }] },
-                            });
+                            searchRes = await withTimeout(
+                              ai.models.generateContent({
+                                model,
+                                contents: `Today is ${todayLocal} (${tz}). Provide concise, factual real-time search findings with sources for: ${a.query}`,
+                                config: { tools: [{ googleSearch: {} }] },
+                              }),
+                              9_000,
+                              `Live Google Search ${model}`,
+                            );
                             break;
                           } catch (err) {
                             if (isRateLimitError(err)) {
                               markGoogleSearchRateLimited();
                               break;
                             }
-                            const status = extractErrorStatus(err);
-                            if (!(
-                              status === 400 ||
-                              status === 403 ||
-                              status === 404 ||
-                              status === 503
-                            )) {
-                              throw err;
-                            }
+                            markModelCooldown(model, cooldownDurationForError(err));
                           }
                         }
                       }
@@ -1161,7 +1445,7 @@ export function bindLiveConnection(
                           (web): web is { uri: string; title?: string } =>
                             typeof web?.uri === "string" && /^https?:\/\//i.test(web.uri),
                         )
-                        .slice(0, 5);
+                        .slice(0, 6);
                       if (sources.length > 0 || searchRes?.text?.trim()) {
                         responsePayload = {
                           found: true,
@@ -1169,11 +1453,23 @@ export function bindLiveConnection(
                           sources: sources.slice(0, 8),
                         };
                       } else {
-                        responsePayload = {
-                          found: false,
-                          summary: "No live web search results were returned right now.",
-                          sources: [],
-                        };
+                        const liveFallback = await fetchRealtimeWebContext(a.query);
+                        if (liveFallback.found) {
+                          responsePayload = {
+                            found: true,
+                            summary: liveFallback.summary,
+                            sources: liveFallback.sources.slice(0, 8).map((s) => ({
+                              uri: s.url,
+                              title: s.title,
+                            })),
+                          };
+                        } else {
+                          responsePayload = {
+                            found: false,
+                            summary: "No live web search results were returned right now.",
+                            sources: [],
+                          };
+                        }
                       }
                     } else if (call.name === "update_user_profile") {
                       const a = z
@@ -1631,21 +1927,53 @@ export function bindLiveConnection(
                           .from("memories")
                           .select("content")
                           .eq("user_id", userId)
-                          .limit(50);
+                          .limit(60);
                         const existingContents = (existingMemRows ?? []).map((m) => m.content);
                         if (!isDuplicateMemoryContent(existingContents, a.content)) {
+                          const formatted = formatTaggedMemory("CHAT_LEARNED", a.content);
                           const { error } = await db.from("memories").insert({
-                            content: formatTaggedMemory("CHAT_LEARNED", a.content),
+                            content: formatted,
                             user_id: userId,
                           });
                           if (error) throw error;
+                          liveExistingMemories.push(formatted);
                           emit({
                             type: "app.action",
                             action: { kind: "memory", content: a.content, tag: "CHAT_LEARNED" },
                           });
                         }
+                        currentTurnHandledMemory = true;
                         responsePayload = { saved: true };
                       }
+                    } else if (call.name === "save_permanent_memory") {
+                      const a = z.object({ content: z.string().min(1).max(2000) }).parse(args);
+                      const { data: existingMemRows } = await db
+                        .from("memories")
+                        .select("content")
+                        .eq("user_id", userId)
+                        .limit(60);
+                      const existingContents = (existingMemRows ?? []).map((m) => m.content);
+                      if (!isDuplicateMemoryContent(existingContents, a.content)) {
+                        const formatted = formatTaggedMemory("PERMANENT", a.content);
+                        const { error } = await db.from("memories").insert({
+                          content: formatted,
+                          user_id: userId,
+                        });
+                        if (error) throw error;
+                        liveExistingMemories.push(formatted);
+                        emit({
+                          type: "app.action",
+                          action: { kind: "memory", content: a.content, tag: "PERMANENT" },
+                        });
+                      }
+                      currentTurnHandledMemory = true;
+                      responsePayload = { saved: true, tag: "PERMANENT" };
+                    } else if (call.name === "start_new_conversation") {
+                      activeTopicId = null;
+                      activeTopicTitle = null;
+                      currentTurnHandledNewChat = true;
+                      emit({ type: "app.action", action: { kind: "new_conversation" } });
+                      responsePayload = { started: true };
                     }
                   } catch (error) {
                     responsePayload = {
@@ -1701,6 +2029,8 @@ export function bindLiveConnection(
         type?: string;
         token?: unknown;
         tz?: unknown;
+        topicId?: unknown;
+        recentTurns?: unknown;
         data?: unknown;
         state?: unknown;
         requestId?: unknown;
@@ -1721,9 +2051,23 @@ export function bindLiveConnection(
         ) {
           throw new Error("Voice startup message required");
         }
+        const topicId =
+          typeof event.topicId === "string" && event.topicId.length <= 120 ? event.topicId : null;
+        const recentTurns = Array.isArray(event.recentTurns)
+          ? event.recentTurns
+              .filter(
+                (t): t is { role: "user" | "assistant"; text: string } =>
+                  Boolean(t) &&
+                  typeof t === "object" &&
+                  ((t as { role?: unknown }).role === "user" ||
+                    (t as { role?: unknown }).role === "assistant") &&
+                  typeof (t as { text?: unknown }).text === "string",
+              )
+              .slice(-12)
+          : undefined;
         starting = true;
         execution.waitUntil(
-          startSession(event.token, event.tz).catch((error) => {
+          startSession(event.token, event.tz, topicId, recentTurns).catch((error) => {
             if (!closing) {
               const msg =
                 error instanceof Error && error.message.includes("GEMINI_API_KEY is missing")

@@ -97,7 +97,12 @@ function base64Pcm16ToFloat32(base64: string): Float32Array {
 export function useLiveVoice(
   options: {
     url?: string;
-    startData?: () => Promise<{ token: string; tz: string }>;
+    startData?: () => Promise<{
+      token: string;
+      tz: string;
+      topicId?: string | null;
+      recentTurns?: Array<{ role: "user" | "assistant"; text: string }>;
+    }>;
     sendAudioTurn?: (payload: VoiceTurnPayload) => Promise<VoiceTurnResult>;
     captureFreshVideoFrame?: () => Promise<string | undefined> | string | undefined;
     speakReply?: (text: string, handlers: VoiceSpeakHandlers) => void;

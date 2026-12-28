@@ -18,14 +18,21 @@ export const VISION_CONFIG = {
 
   /** MediaPipe Tasks-Vision WASM runtime & official model asset URLs (Apache 2.0). */
   mediapipe: {
-    wasmBaseUrl: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm",
+    wasmBaseUrl: "https://unpkg.com/@mediapipe/tasks-vision@1.5.0/wasm",
+    wasmFallbackUrls: [
+      "https://unpkg.com/@mediapipe/tasks-vision@1.5.0/wasm",
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm",
+    ] as const,
+    /** Full-range detector handles both close-up selfies AND 2–6 people across a room. */
     faceDetectorModelUrl:
+      "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_full_range/float16/1/blaze_face_full_range.tflite",
+    faceDetectorFallbackUrl:
       "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
     faceLandmarkerModelUrl:
       "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-    minDetectionConfidence: 0.55,
+    minDetectionConfidence: 0.45,
     minSuppressionThreshold: 0.3,
-    maxFaces: 6,
+    maxFaces: 8,
   },
 
   /** Separate face embedding model configuration (ONNX Runtime Web, MIT). */
@@ -43,7 +50,11 @@ export const VISION_CONFIG = {
     mean: [0, 0, 0] as const,
     modelUrl:
       "https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx",
-    onnxWasmBaseUrl: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/",
+    onnxWasmBaseUrl: "https://unpkg.com/onnxruntime-web@1.31.1/dist/",
+    onnxWasmFallbackUrls: [
+      "https://unpkg.com/onnxruntime-web@1.31.1/dist/",
+      "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/",
+    ] as const,
   },
 
   /** Conservative cosine-similarity matching thresholds for 5-point aligned SFace. */
@@ -62,20 +73,20 @@ export const VISION_CONFIG = {
     enrollmentConsistencyMin: 0.38,
   },
 
-  /** Face quality gates applied before recognition or enrollment. */
+  /** Face quality gates calibrated for real-world indoor webcams & multi-face scenes. */
   quality: {
-    minBoxWidthPx: 64,
-    minBoxHeightPx: 64,
-    minRelativeArea: 0.015,
-    minDetectionConfidence: 0.55,
+    minBoxWidthPx: 44,
+    minBoxHeightPx: 44,
+    minRelativeArea: 0.006,
+    minDetectionConfidence: 0.45,
     /** Variance of Laplacian below this value indicates excessive blur. */
-    minSharpnessScore: 35,
-    minBrightness: 38,
-    maxBrightness: 228,
+    minSharpnessScore: 16,
+    minBrightness: 24,
+    maxBrightness: 240,
     /** Maximum head roll/yaw/pitch degrees for recognition (relaxed during angled enrollment). */
-    maxRollDeg: 28,
-    maxYawDeg: 35,
-    maxPitchDeg: 30,
+    maxRollDeg: 35,
+    maxYawDeg: 42,
+    maxPitchDeg: 36,
   },
 
   /** 3-out-of-5 quality confirmation + per-track temporal identity consensus window. */
@@ -120,10 +131,10 @@ export const VISION_CONFIG = {
 
   /** Frame scheduling & resource throttling. */
   performance: {
-    /** Detection frequency target (~8 FPS) so React UI stays responsive. */
-    detectionIntervalMs: 125,
-    /** Re-compute embedding for already-matched stable track at lower cadence. */
-    embeddingRefreshMs: 900,
+    /** Detection frequency target (~12 FPS) so bounding boxes & landmarks glide smoothly. */
+    detectionIntervalMs: 85,
+    /** Re-compute embedding for already-matched stable track rapidly for snappy tracking. */
+    embeddingRefreshMs: 550,
     /** Minimum interval between scene snapshot evaluations. */
     sceneSnapshotIntervalMs: 2500,
   },

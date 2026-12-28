@@ -9,9 +9,15 @@ import {
   createShuffledMemoryDeck,
   dropConnect4Disc,
   evaluateConnect4,
+  evaluateNumberGuess,
   evaluateRpsRound,
   evaluateTicTacToe,
+  generateMathQuestion,
+  getNumberHuntMaxAttempts,
+  nextSimonSequence,
   parseGameNavigationFromText,
+  pickNextScrambleWord,
+  scrambleWord,
   type TicTacToeCell,
 } from "./buddy-games";
 
@@ -71,11 +77,48 @@ describe("buddy-games engine", () => {
     );
   });
 
+  it("scrambles words differently and avoids repeating the previous word", () => {
+    const scrambled = scrambleWord("GALAXY", () => 0.37);
+    assert.notEqual(scrambled, "GALAXY");
+    assert.deepEqual(scrambled.split("").sort(), "GALAXY".split("").sort());
+
+    const next = pickNextScrambleWord("GALAXY", "chill", () => 0.1);
+    assert.notEqual(next.entry.word, "GALAXY");
+    assert.ok(next.entry.word.length <= 6);
+  });
+
+  it("generates Math Blitz questions with 4 unique non-negative choices containing the answer", () => {
+    const q = generateMathQuestion("smart", 3, () => 0.55);
+    assert.equal(q.choices.length, 4);
+    assert.equal(new Set(q.choices).size, 4);
+    assert.ok(q.choices.includes(q.answer));
+    assert.ok(q.choices.every((n) => n >= 0));
+  });
+
+  it("grows Simon Pulse sequence by 1 valid pad id", () => {
+    const seq = nextSimonSequence([0, 2], () => 0.75);
+    assert.deepEqual(seq, [0, 2, 3]);
+  });
+
+  it("evaluates Number Hunt hot/cold distance and difficulty attempt limits", () => {
+    assert.equal(getNumberHuntMaxAttempts("chill"), 10);
+    assert.equal(getNumberHuntMaxAttempts("smart"), 7);
+    assert.equal(evaluateNumberGuess(50, 50).temperature, "exact");
+    assert.equal(evaluateNumberGuess(50, 48).temperature, "scorching");
+    assert.equal(evaluateNumberGuess(50, 48).relation, "higher");
+    assert.equal(evaluateNumberGuess(50, 90).temperature, "freezing");
+    assert.equal(evaluateNumberGuess(50, 90).relation, "lower");
+  });
+
   it("parses natural-language game names", () => {
     assert.equal(parseGameNavigationFromText("let us play tic tac toe"), "tictactoe");
     assert.equal(parseGameNavigationFromText("open connect four"), "connect4");
     assert.equal(parseGameNavigationFromText("play rock paper scissors"), "rps");
     assert.equal(parseGameNavigationFromText("start memory match"), "memory");
+    assert.equal(parseGameNavigationFromText("play word scramble"), "wordscramble");
+    assert.equal(parseGameNavigationFromText("start math blitz"), "mathblitz");
+    assert.equal(parseGameNavigationFromText("play simon pulse"), "simon");
+    assert.equal(parseGameNavigationFromText("play number hunt"), "numberguess");
     assert.equal(parseGameNavigationFromText("open browser"), null);
   });
 });

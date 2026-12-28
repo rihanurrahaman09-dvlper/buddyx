@@ -20,17 +20,73 @@ export type EmbeddingExtractionResult =
     };
 
 /**
+ * Applies gentle adaptive gamma/exposure balancing ONLY when a face crop is severely
+ * underexposed or washed out, improving SFace consistency across dim rooms and bright
+ * backlight without altering normal-lighting crops.
+ */
+function normalizeCropExposure(data: Uint8ClampedArray, pixelCount: number): void {
+  let lumaSum = 0;
+  for (let i = 0; i < pixelCount; i++) {
+    const p = i * 4;
+    lumaSum += 0.299 * (data[p] ?? 0) + 0.587 * (data[p + 1] ?? 0) + 0.114 * (data[p + 2] ?? 0);
+  }
+  const meanLuma = lumaSum / Math.max(1, pixelCount);
+  if (meanLuma >= 82 && meanLuma <= 186) return;
+
+  // Target gentle mid-tone pull via clamped gamma curve.
+  const target = meanLuma < 82 ? 112 : 158;
+  const safeMean = Math.max(8, Math.min(247, meanLuma));
+  const gamma = Math.max(0.55, Math.min(1.65, Math.log(target / 255) / Math.log(safeMean / 255)));
+
+  const lut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) {
+    lut[v] = Math.max(0, Math.min(255, Math.round(Math.pow(v / 255, gamma) * 255)));
+  }
+
+  for (let i = 0; i < pixelCount; i++) {
+    const p = i * 4;
+    data[p] = lut[data[p] ?? 0]!;
+    data[p + 1] = lut[data[p + 1] ?? 0]!;
+    data[p + 2] = lut[data[p + 2] ?? 0]!;
+  }
+}
+
+function fillBgrTensor(
+  data: Uint8ClampedArray,
+  size: number,
+  target: Float32Array,
+  flipped: boolean,
+): void {
+  const [meanB, meanG, meanR] = VISION_CONFIG.embeddingModel.mean;
+  const scale = VISION_CONFIG.embeddingModel.scaleFactor;
+  const planeSize = size * size;
+
+  for (let y = 0; y < size; y++) {
+    const rowOff = y * size;
+    for (let x = 0; x < size; x++) {
+      const dstX = flipped ? size - 1 - x : x;
+      const srcIdx = rowOff + x;
+      const dstIdx = rowOff + dstX;
+      const p = srcIdx * 4;
+      const r = data[p] ?? 0;
+      const g = data[p + 1] ?? 0;
+      const b = data[p + 2] ?? 0;
+      target[dstIdx] = (b - meanB) * scale;
+      target[planeSize + dstIdx] = (g - meanG) * scale;
+      target[2 * planeSize + dstIdx] = (r - meanR) * scale;
+    }
+  }
+}
+
+/**
  * Separate face embedding service powered by ONNX Runtime Web (MIT) running
  * OpenCV Zoo SFace (`face_recognition_sface_2021dec.onnx`, Apache 2.0).
  *
- * INPUT SPECIFICATION (SFace):
- * - 112 × 112 eye-roll-aligned face crop
- * - BGR channel order, NCHW layout `[1, 3, 112, 112]`
- * - Raw float32 pixel values in `[0, 255]` (`scaleFactor = 1.0`, `mean = [0, 0, 0]`)
- * - Output: 128-d L2-normalized embedding vector
- *
- * Fail-closed guarantee: if WASM or the model file cannot load, this service reports
- * `MODEL_UNAVAILABLE` and NEVER produces fake or random embeddings.
+ * Upgrades:
+ * - Multi-CDN ONNX WASM fallback (`unpkg` primary, `jsDelivr` secondary).
+ * - Gentle adaptive exposure balancing for dim/backlit webcams.
+ * - Optional horizontal-flip Test-Time Augmentation (`useFlipTTA`) that averages original +
+ *   mirrored crop embeddings for significantly higher accuracy during enrollment and verification.
  */
 export class FaceEmbeddingService {
   private session: ort.InferenceSession | null = null;
@@ -54,50 +110,58 @@ export class FaceEmbeddingService {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
-      try {
-        let assetBaseUrl: string | null = null;
-        const bridge = getElectronVisionBridge();
-        if (bridge?.getModelAssetStatus) {
-          try {
-            const assetStatus = await bridge.getModelAssetStatus();
-            if (assetStatus.offlineReady && assetStatus.assetBaseUrl) {
-              assetBaseUrl = assetStatus.assetBaseUrl;
-            }
-          } catch {
-            assetBaseUrl = null;
+      let assetBaseUrl: string | null = null;
+      const bridge = getElectronVisionBridge();
+      if (bridge?.getModelAssetStatus) {
+        try {
+          const assetStatus = await bridge.getModelAssetStatus();
+          if (assetStatus.offlineReady && assetStatus.assetBaseUrl) {
+            assetBaseUrl = assetStatus.assetBaseUrl;
           }
+        } catch {
+          assetBaseUrl = null;
         }
-        const urls = resolveVisionRuntimeUrls(assetBaseUrl);
-
-        ort.env.wasm.wasmPaths = urls.onnxWasmBaseUrl;
-        ort.env.wasm.numThreads = 1;
-
-        const session = await ort.InferenceSession.create(urls.embeddingModelUrl, {
-          executionProviders: ["wasm"],
-          graphOptimizationLevel: "all",
-        });
-
-        this.session = session;
-        this.inputName = session.inputNames[0] ?? null;
-        this.outputName = session.outputNames[0] ?? null;
-        if (!this.inputName || !this.outputName) {
-          throw new Error("Embedding model did not expose expected input/output tensors.");
-        }
-        this.lastError = null;
-        return true;
-      } catch (err) {
-        this.session = null;
-        this.inputName = null;
-        this.outputName = null;
-        this.lastError =
-          err instanceof Error
-            ? err.message
-            : "Face embedding model could not be loaded (network, CORS, or WASM unavailable).";
-        return false;
-      } finally {
-        this.initPromise = null;
       }
-    })();
+      const urls = resolveVisionRuntimeUrls(assetBaseUrl);
+      const wasmCandidates = urls.offlineSource
+        ? [urls.onnxWasmBaseUrl]
+        : [...VISION_CONFIG.embeddingModel.onnxWasmFallbackUrls];
+
+      let lastErr: unknown = null;
+      for (const wasmBase of wasmCandidates) {
+        try {
+          ort.env.wasm.wasmPaths = wasmBase;
+          ort.env.wasm.numThreads = 1;
+
+          const session = await ort.InferenceSession.create(urls.embeddingModelUrl, {
+            executionProviders: ["wasm"],
+            graphOptimizationLevel: "all",
+          });
+
+          this.session = session;
+          this.inputName = session.inputNames[0] ?? null;
+          this.outputName = session.outputNames[0] ?? null;
+          if (!this.inputName || !this.outputName) {
+            throw new Error("Embedding model did not expose expected input/output tensors.");
+          }
+          this.lastError = null;
+          return true;
+        } catch (err) {
+          lastErr = err;
+          this.session = null;
+          this.inputName = null;
+          this.outputName = null;
+        }
+      }
+
+      this.lastError =
+        lastErr instanceof Error
+          ? lastErr.message
+          : "Face embedding model could not be loaded (network, CORS, or WASM unavailable).";
+      return false;
+    })().finally(() => {
+      this.initPromise = null;
+    });
 
     return this.initPromise;
   }
@@ -120,6 +184,7 @@ export class FaceEmbeddingService {
     bbox: FaceBoundingBox,
     keypoints: readonly NormalizedPoint[],
     landmarks?: readonly NormalizedPoint[],
+    options?: { useFlipTTA?: boolean },
   ): Promise<EmbeddingExtractionResult> {
     if (!this.session || !this.inputName || !this.outputName) {
       return {
@@ -176,25 +241,23 @@ export class FaceEmbeddingService {
     const imageData = ctx.getImageData(0, 0, size, size);
     const { data } = imageData;
     const planeSize = size * size;
-    const tensorData = new Float32Array(3 * planeSize);
-    const [meanB, meanG, meanR] = VISION_CONFIG.embeddingModel.mean;
-    const scale = VISION_CONFIG.embeddingModel.scaleFactor;
 
-    // SFace expects BGR channel order in NCHW layout with raw [0..255] values.
-    for (let i = 0; i < planeSize; i++) {
-      const p = i * 4;
-      const r = data[p] ?? 0;
-      const g = data[p + 1] ?? 0;
-      const b = data[p + 2] ?? 0;
-      tensorData[i] = (b - meanB) * scale;
-      tensorData[planeSize + i] = (g - meanG) * scale;
-      tensorData[2 * planeSize + i] = (r - meanR) * scale;
+    // Gentle exposure correction only when crop is noticeably too dark or too bright.
+    normalizeCropExposure(data, planeSize);
+
+    const tensorData = new Float32Array(3 * planeSize);
+    fillBgrTensor(data, size, tensorData, false);
+
+    const flippedTensorData = options?.useFlipTTA ? new Float32Array(3 * planeSize) : null;
+    if (flippedTensorData) {
+      fillBgrTensor(data, size, flippedTensorData, true);
     }
 
     // Serialize ONNX session execution while keeping each face's tensor isolated.
     const runTask = async (): Promise<EmbeddingExtractionResult> => {
       if (!this.session || !this.inputName || !this.outputName) {
         tensorData.fill(0);
+        flippedTensorData?.fill(0);
         return {
           ok: false,
           status: "MODEL_UNAVAILABLE",
@@ -204,8 +267,7 @@ export class FaceEmbeddingService {
       try {
         const inputTensor = new ort.Tensor("float32", tensorData, [1, 3, size, size]);
         const outputs = await this.session.run({ [this.inputName]: inputTensor });
-        const outputTensor = outputs[this.outputName];
-        const rawData = outputTensor?.data;
+        const rawData = outputs[this.outputName]?.data;
         if (!(rawData instanceof Float32Array) || rawData.length === 0) {
           return {
             ok: false,
@@ -213,10 +275,30 @@ export class FaceEmbeddingService {
             reason: "Embedding model returned an empty or unexpected tensor.",
           };
         }
-        const normalized = l2Normalize(rawData);
+
+        let finalVec = l2Normalize(rawData);
+
+        if (flippedTensorData) {
+          try {
+            const flipTensor = new ort.Tensor("float32", flippedTensorData, [1, 3, size, size]);
+            const flipOutputs = await this.session.run({ [this.inputName]: flipTensor });
+            const flipRaw = flipOutputs[this.outputName]?.data;
+            if (flipRaw instanceof Float32Array && flipRaw.length === rawData.length) {
+              const flipNorm = l2Normalize(flipRaw);
+              const avg = new Float32Array(rawData.length);
+              for (let i = 0; i < rawData.length; i++) {
+                avg[i] = finalVec[i]! + flipNorm[i]!;
+              }
+              finalVec = l2Normalize(avg);
+            }
+          } catch {
+            // Keep original embedding if flip pass fails
+          }
+        }
+
         return {
           ok: true,
-          vector: normalized,
+          vector: finalVec,
           modelId: VISION_CONFIG.embeddingModel.id,
           modelVersion: VISION_CONFIG.embeddingModel.version,
           alignmentMode,
@@ -229,6 +311,7 @@ export class FaceEmbeddingService {
         };
       } finally {
         tensorData.fill(0);
+        flippedTensorData?.fill(0);
       }
     };
 

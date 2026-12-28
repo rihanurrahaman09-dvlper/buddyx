@@ -3,13 +3,20 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   Brain,
+  Calculator,
   CircleDot,
+  Flame,
   Gamepad2,
   Hand,
   Hash,
+  Lightbulb,
   Play,
+  Radio,
   RotateCcw,
+  Shuffle,
   Sparkles,
+  Target,
+  Timer,
   Trophy,
   Volume2,
   VolumeX,
@@ -17,6 +24,7 @@ import {
 import { z } from "zod";
 import { BuddyAvatar } from "@/components/BuddyAvatar";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useBuddyVoice } from "@/contexts/LiveVoiceContext";
 import { fetchWorkspaceSettings } from "@/lib/firestore-client";
 import { getAnimeCharacter } from "@/lib/anime-characters";
@@ -31,23 +39,85 @@ import {
   createShuffledMemoryDeck,
   dropConnect4Disc,
   evaluateConnect4,
+  evaluateNumberGuess,
   evaluateRpsRound,
   evaluateTicTacToe,
+  generateMathQuestion,
+  generateSecretNumber,
+  getNumberHuntMaxAttempts,
+  nextSimonSequence,
+  pickNextScrambleWord,
   playGameTone,
+  playSimonPadTone,
   RPS_CHOICES,
+  SIMON_PADS,
   type BuddyGameId,
   type Connect4Cell,
   type GameDifficulty,
   type GamePhase,
+  type MathQuestion,
   type MemoryCard,
+  type NumberGuessEvaluation,
   type RpsChoice,
+  type ScrambleWordEntry,
+  type SimonPadId,
   type TicTacToeCell,
 } from "@/lib/buddy-games";
 import { speakWithBuddyVoice } from "@/lib/voice-tts";
 import { defaultSettings } from "@/lib/workspace";
 
+type GameCategory = "all" | "strategy" | "brain" | "arcade";
+
+const BEST_SCORES_KEY = "buddyx.games.bests.v1";
+
+interface GameBestScores {
+  wordStreak: number;
+  mathScore: number;
+  simonLevel: number;
+  numberWins: number;
+}
+
+function loadGameBestScores(): GameBestScores {
+  if (typeof window === "undefined") {
+    return { wordStreak: 0, mathScore: 0, simonLevel: 0, numberWins: 0 };
+  }
+  try {
+    const raw = window.localStorage.getItem(BEST_SCORES_KEY);
+    if (!raw) return { wordStreak: 0, mathScore: 0, simonLevel: 0, numberWins: 0 };
+    const parsed = JSON.parse(raw) as Partial<GameBestScores>;
+    return {
+      wordStreak: Number(parsed.wordStreak) || 0,
+      mathScore: Number(parsed.mathScore) || 0,
+      simonLevel: Number(parsed.simonLevel) || 0,
+      numberWins: Number(parsed.numberWins) || 0,
+    };
+  } catch {
+    return { wordStreak: 0, mathScore: 0, simonLevel: 0, numberWins: 0 };
+  }
+}
+
+function saveGameBestScores(bests: GameBestScores): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(BEST_SCORES_KEY, JSON.stringify(bests));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const searchSchema = z.object({
-  game: z.enum(["tictactoe", "connect4", "rps", "memory"]).optional(),
+  game: z
+    .enum([
+      "tictactoe",
+      "connect4",
+      "rps",
+      "memory",
+      "wordscramble",
+      "mathblitz",
+      "simon",
+      "numberguess",
+    ])
+    .optional(),
   autostart: z.union([z.string(), z.number()]).optional(),
 });
 
@@ -61,13 +131,89 @@ const GAME_CATALOG: Array<{
   id: BuddyGameId;
   title: string;
   subtitle: string;
+  category: Exclude<GameCategory, "all">;
   icon: typeof Hash;
 }> = [
-  { id: "tictactoe", title: "Tic-Tac-Toe", subtitle: "Quick 3×3 tactical duel", icon: Hash },
-  { id: "connect4", title: "Connect 4", subtitle: "Drop discs to align four", icon: CircleDot },
-  { id: "rps", title: "Rock Paper Scissors", subtitle: "Best-of-5 fast showdown", icon: Hand },
-  { id: "memory", title: "Memory Match", subtitle: "4×4 symbol memory duel", icon: Brain },
+  {
+    id: "tictactoe",
+    title: "Tic-Tac-Toe",
+    subtitle: "Quick 3×3 tactical duel",
+    category: "strategy",
+    icon: Hash,
+  },
+  {
+    id: "connect4",
+    title: "Connect 4",
+    subtitle: "Drop discs to align four",
+    category: "strategy",
+    icon: CircleDot,
+  },
+  {
+    id: "rps",
+    title: "Rock Paper Scissors",
+    subtitle: "Best-of-5 fast showdown",
+    category: "arcade",
+    icon: Hand,
+  },
+  {
+    id: "memory",
+    title: "Memory Match",
+    subtitle: "4×4 symbol memory duel",
+    category: "brain",
+    icon: Brain,
+  },
+  {
+    id: "wordscramble",
+    title: "Word Scramble",
+    subtitle: "Unscramble words on a streak",
+    category: "brain",
+    icon: Shuffle,
+  },
+  {
+    id: "mathblitz",
+    title: "Math Blitz",
+    subtitle: "45s rapid mental math sprint",
+    category: "arcade",
+    icon: Calculator,
+  },
+  {
+    id: "simon",
+    title: "Simon Pulse",
+    subtitle: "Repeat glowing sound patterns",
+    category: "arcade",
+    icon: Radio,
+  },
+  {
+    id: "numberguess",
+    title: "Number Hunt",
+    subtitle: "Hot / cold secret code 1–100",
+    category: "strategy",
+    icon: Target,
+  },
 ];
+
+const SIMON_PAD_STYLES: Record<SimonPadId, { idle: string; active: string }> = {
+  0: {
+    idle: "border-cyan-500/45 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25",
+    active:
+      "border-cyan-300 bg-cyan-400 text-slate-950 shadow-[0_0_28px_rgba(34,211,238,0.85)] scale-[1.03]",
+  },
+  1: {
+    idle: "border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25",
+    active:
+      "border-amber-200 bg-amber-400 text-slate-950 shadow-[0_0_28px_rgba(251,191,36,0.85)] scale-[1.03]",
+  },
+  2: {
+    idle: "border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25",
+    active:
+      "border-emerald-200 bg-emerald-400 text-slate-950 shadow-[0_0_28px_rgba(52,211,153,0.85)] scale-[1.03]",
+  },
+  3: {
+    idle: "border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25",
+    active:
+      "border-rose-200 bg-rose-400 text-slate-950 shadow-[0_0_28px_rgba(251,113,133,0.85)] scale-[1.03]",
+  },
+};
 
 function GamesPage() {
   const search = Route.useSearch();
@@ -115,7 +261,65 @@ function GamesPage() {
   const [memoryTurn, setMemoryTurn] = useState<"player" | "buddy">("player");
   const [seenMemory, setSeenMemory] = useState<Record<number, string>>({});
 
+  // Category filter & personal bests (localStorage)
+  const [categoryFilter, setCategoryFilter] = useState<GameCategory>("all");
+  const [bests, setBests] = useState<GameBestScores>(() => loadGameBestScores());
+
+  // Word Scramble state
+  const [scrambleCurrent, setScrambleCurrent] = useState<{
+    entry: ScrambleWordEntry;
+    scrambled: string;
+  }>(() => pickNextScrambleWord(null, "smart"));
+  const [scrambleInput, setScrambleInput] = useState("");
+  const [scrambleHintShown, setScrambleHintShown] = useState(false);
+  const [scrambleStreak, setScrambleStreak] = useState(0);
+  const [scrambleSolved, setScrambleSolved] = useState(0);
+  const [scrambleFeedback, setScrambleFeedback] = useState<"idle" | "correct" | "wrong">("idle");
+
+  // Math Blitz state
+  const [mathQuestion, setMathQuestion] = useState<MathQuestion>(() =>
+    generateMathQuestion("smart", 0),
+  );
+  const [mathScore, setMathScore] = useState(0);
+  const [mathStreak, setMathStreak] = useState(0);
+  const [mathTimeLeft, setMathTimeLeft] = useState(45);
+  const [mathFeedback, setMathFeedback] = useState<"idle" | "correct" | "wrong">("idle");
+
+  // Simon Pulse state
+  const [simonSeq, setSimonSeq] = useState<SimonPadId[]>([]);
+  const [simonStep, setSimonStep] = useState(0);
+  const [simonShowing, setSimonShowing] = useState(false);
+  const [simonLitPad, setSimonLitPad] = useState<SimonPadId | null>(null);
+  const [simonLevel, setSimonLevel] = useState(0);
+
+  // Number Hunt state
+  const [secretNumber, setSecretNumber] = useState<number>(() => generateSecretNumber());
+  const [guessInput, setGuessInput] = useState("");
+  const [guessHistory, setGuessHistory] = useState<
+    Array<{ value: number; eval: NumberGuessEvaluation }>
+  >([]);
+  const [huntRange, setHuntRange] = useState<[number, number]>([1, 100]);
+
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const simonTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const clearSimonTimers = useCallback(() => {
+    for (const id of simonTimersRef.current) clearTimeout(id);
+    simonTimersRef.current = [];
+  }, []);
+
+  const updateBest = useCallback((patch: Partial<GameBestScores>) => {
+    setBests((prev) => {
+      const next: GameBestScores = {
+        wordStreak: Math.max(prev.wordStreak, patch.wordStreak ?? 0),
+        mathScore: Math.max(prev.mathScore, patch.mathScore ?? 0),
+        simonLevel: Math.max(prev.simonLevel, patch.simonLevel ?? 0),
+        numberWins: Math.max(prev.numberWins, patch.numberWins ?? 0),
+      };
+      saveGameBestScores(next);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (search.game || search.autostart !== undefined) {
@@ -147,8 +351,9 @@ function GamesPage() {
   useEffect(() => {
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      clearSimonTimers();
     };
-  }, []);
+  }, [clearSimonTimers]);
 
   const companionName =
     settings.avatarKind === "anime" ? getAnimeCharacter(settings.animeCharacterId).name : "BuddyX";
@@ -167,10 +372,82 @@ function GamesPage() {
     [muted, settings.botGender, settings.voiceTuning, voiceCtx.robotVolume, voiceQuips],
   );
 
+  const playSimonSequence = useCallback(
+    (sequence: readonly SimonPadId[]) => {
+      clearSimonTimers();
+      setSimonShowing(true);
+      setSimonStep(0);
+      setSimonLitPad(null);
+      const speedMs = Math.max(290, 560 - sequence.length * 22);
+      const gapMs = Math.max(120, 210 - sequence.length * 8);
+
+      sequence.forEach((padId, idx) => {
+        const startAt = 320 + idx * (speedMs + gapMs);
+        simonTimersRef.current.push(
+          setTimeout(() => {
+            setSimonLitPad(padId);
+            playSimonPadTone(padId, muted);
+          }, startAt),
+        );
+        simonTimersRef.current.push(
+          setTimeout(() => {
+            setSimonLitPad(null);
+          }, startAt + speedMs),
+        );
+      });
+
+      const doneAt = 320 + sequence.length * (speedMs + gapMs);
+      simonTimersRef.current.push(
+        setTimeout(() => {
+          setSimonShowing(false);
+          setSimonLitPad(null);
+          sayReaction(
+            `Your turn! Repeat ${sequence.length} pulse${sequence.length === 1 ? "" : "s"}.`,
+          );
+        }, doneAt),
+      );
+    },
+    [clearSimonTimers, muted, sayReaction],
+  );
+
+  // Math Blitz countdown timer
+  useEffect(() => {
+    if (activeGame !== "mathblitz" || phase !== "playing") return;
+    if (mathTimeLeft <= 0) {
+      setPhase("victory");
+      updateBest({ mathScore });
+      setScores((s) => ({ ...s, player: s.player + 1 }));
+      playGameTone("win", muted);
+      sayReaction(`Time! You scored ${mathScore} points in Math Blitz!`, true);
+      return;
+    }
+    const id = setTimeout(() => setMathTimeLeft((t) => t - 1), 1000);
+    return () => clearTimeout(id);
+  }, [activeGame, mathScore, mathTimeLeft, muted, phase, sayReaction, updateBest]);
+
+  // Math Blitz keyboard shortcuts (1-4)
+  useEffect(() => {
+    if (activeGame !== "mathblitz" || phase !== "playing") return;
+    const onKey = (e: KeyboardEvent) => {
+      const idx = Number(e.key) - 1;
+      if (idx >= 0 && idx < mathQuestion.choices.length) {
+        const choice = mathQuestion.choices[idx];
+        if (choice !== undefined) {
+          handleMathChoice(choice);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   const resetCurrentGame = useCallback(
     (gameId: BuddyGameId = activeGame, startImmediately = true) => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      clearSimonTimers();
       setBuddyThinking(false);
+      setSimonLitPad(null);
+      setSimonShowing(false);
       setPhase(startImmediately ? "playing" : "title");
 
       if (gameId === "tictactoe") {
@@ -192,9 +469,44 @@ function GamesPage() {
         setMemoryTurn("player");
         setSeenMemory({});
         sayReaction("Flip two cards and find matching cosmic pairs.");
+      } else if (gameId === "wordscramble") {
+        const next = pickNextScrambleWord(null, difficulty);
+        setScrambleCurrent(next);
+        setScrambleInput("");
+        setScrambleHintShown(false);
+        setScrambleStreak(0);
+        setScrambleSolved(0);
+        setScrambleFeedback("idle");
+        sayReaction(`Unscramble this ${next.entry.category} word!`);
+      } else if (gameId === "mathblitz") {
+        setMathScore(0);
+        setMathStreak(0);
+        setMathTimeLeft(45);
+        setMathFeedback("idle");
+        setMathQuestion(generateMathQuestion(difficulty, 0));
+        sayReaction("45 seconds on the clock. Tap answers fast or press 1–4!");
+      } else if (gameId === "simon") {
+        const firstSeq = nextSimonSequence([]);
+        setSimonSeq(firstSeq);
+        setSimonLevel(1);
+        setSimonStep(0);
+        if (startImmediately) {
+          sayReaction("Watch the glowing pulse sequence closely...");
+          playSimonSequence(firstSeq);
+        } else {
+          sayReaction("Hit Start Match to watch the first glowing pulse!");
+        }
+      } else if (gameId === "numberguess") {
+        setSecretNumber(generateSecretNumber());
+        setGuessInput("");
+        setGuessHistory([]);
+        setHuntRange([1, 100]);
+        sayReaction(
+          `I picked a secret number from 1 to 100. Crack it in ${getNumberHuntMaxAttempts(difficulty)} tries!`,
+        );
       }
     },
-    [activeGame, sayReaction],
+    [activeGame, clearSimonTimers, difficulty, playSimonSequence, sayReaction],
   );
 
   function selectGame(gameId: BuddyGameId) {
@@ -475,6 +787,170 @@ function GamesPage() {
     }
   }
 
+  // --- Word Scramble handlers ---
+  function handleScrambleSubmit(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (phase !== "playing") return;
+    const cleaned = scrambleInput.trim().toUpperCase();
+    if (!cleaned) return;
+    if (cleaned === scrambleCurrent.entry.word) {
+      const nextStreak = scrambleStreak + 1;
+      const nextSolved = scrambleSolved + 1;
+      setScrambleStreak(nextStreak);
+      setScrambleSolved(nextSolved);
+      setScrambleFeedback("correct");
+      updateBest({ wordStreak: nextStreak });
+      playGameTone("win", muted);
+      sayReaction(
+        `Nailed "${scrambleCurrent.entry.word}"! Streak ×${nextStreak}.`,
+        nextStreak >= 3,
+      );
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        const next = pickNextScrambleWord(scrambleCurrent.entry.word, difficulty);
+        setScrambleCurrent(next);
+        setScrambleInput("");
+        setScrambleHintShown(false);
+        setScrambleFeedback("idle");
+      }, 520);
+    } else {
+      setScrambleStreak(0);
+      setScrambleFeedback("wrong");
+      playGameTone("lose", muted);
+      sayReaction("Not quite! Try rearranging the letters or tap Hint.");
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setScrambleFeedback("idle"), 450);
+    }
+  }
+
+  function handleScrambleSkip() {
+    if (phase !== "playing") return;
+    const revealed = scrambleCurrent.entry.word;
+    setScrambleStreak(0);
+    const next = pickNextScrambleWord(revealed, difficulty);
+    setScrambleCurrent(next);
+    setScrambleInput("");
+    setScrambleHintShown(false);
+    setScrambleFeedback("idle");
+    sayReaction(`That was ${revealed}. Fresh ${next.entry.category} word ready!`);
+  }
+
+  // --- Math Blitz handler ---
+  function handleMathChoice(choice: number) {
+    if (phase !== "playing" || mathTimeLeft <= 0) return;
+    if (choice === mathQuestion.answer) {
+      const nextStreak = mathStreak + 1;
+      const bonus = Math.min(nextStreak, 5);
+      const nextScore = mathScore + 10 + bonus * 2;
+      setMathStreak(nextStreak);
+      setMathScore(nextScore);
+      setMathFeedback("correct");
+      updateBest({ mathScore: nextScore });
+      playGameTone("move", muted);
+      setMathQuestion(generateMathQuestion(difficulty, nextStreak));
+      sayReaction(
+        nextStreak >= 3
+          ? `On fire! ${nextStreak}× streak (+${10 + bonus * 2})`
+          : "Sharp! Next one!",
+      );
+    } else {
+      setMathStreak(0);
+      setMathTimeLeft((t) => Math.max(0, t - 2));
+      setMathFeedback("wrong");
+      playGameTone("lose", muted);
+      sayReaction(`Oops, that was ${mathQuestion.answer}. −2s penalty!`);
+      setMathQuestion(generateMathQuestion(difficulty, 0));
+    }
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setMathFeedback("idle"), 260);
+  }
+
+  // --- Simon Pulse handler ---
+  function handleSimonPadPress(padId: SimonPadId) {
+    if (phase !== "playing" || simonShowing) return;
+    setSimonLitPad(padId);
+    playSimonPadTone(padId, muted);
+    simonTimersRef.current.push(setTimeout(() => setSimonLitPad(null), 180));
+
+    if (simonSeq[simonStep] !== padId) {
+      setPhase("defeat");
+      setScores((s) => ({ ...s, buddy: s.buddy + 1 }));
+      playGameTone("lose", muted);
+      sayReaction(`Pattern broke at level ${simonLevel}! Hit Play Again to push further.`, true);
+      return;
+    }
+
+    const nextStep = simonStep + 1;
+    if (nextStep >= simonSeq.length) {
+      const clearedLevel = simonSeq.length;
+      updateBest({ simonLevel: clearedLevel });
+      const grown = nextSimonSequence(simonSeq);
+      setSimonSeq(grown);
+      setSimonLevel(grown.length);
+      setSimonStep(0);
+      setSimonShowing(true);
+      sayReaction(`Level ${clearedLevel} cleared! Watching level ${grown.length}...`);
+      simonTimersRef.current.push(setTimeout(() => playSimonSequence(grown), 550));
+    } else {
+      setSimonStep(nextStep);
+    }
+  }
+
+  // --- Number Hunt handler ---
+  function handleNumberGuessSubmit(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (phase !== "playing") return;
+    const value = Number.parseInt(guessInput.trim(), 10);
+    if (!Number.isFinite(value) || value < 1 || value > 100) {
+      sayReaction("Enter a whole number between 1 and 100.");
+      return;
+    }
+    const maxAttempts = getNumberHuntMaxAttempts(difficulty);
+    const evaluation = evaluateNumberGuess(secretNumber, value);
+    const nextHistory = [{ value, eval: evaluation }, ...guessHistory];
+    setGuessHistory(nextHistory);
+    setGuessInput("");
+
+    if (evaluation.relation === "higher") {
+      setHuntRange(([lo, hi]) => [Math.max(lo, value + 1), hi]);
+    } else if (evaluation.relation === "lower") {
+      setHuntRange(([lo, hi]) => [lo, Math.min(hi, value - 1)]);
+    }
+
+    if (evaluation.relation === "correct") {
+      setPhase("victory");
+      setScores((s) => ({ ...s, player: s.player + 1 }));
+      updateBest({ numberWins: bests.numberWins + 1 });
+      playGameTone("win", muted);
+      sayReaction(
+        `Bullseye! You cracked ${secretNumber} in ${nextHistory.length} ${nextHistory.length === 1 ? "try" : "tries"}!`,
+        true,
+      );
+      return;
+    }
+
+    if (nextHistory.length >= maxAttempts) {
+      setPhase("defeat");
+      setScores((s) => ({ ...s, buddy: s.buddy + 1 }));
+      playGameTone("lose", muted);
+      sayReaction(`Out of tries! My secret code was ${secretNumber}.`, true);
+      return;
+    }
+
+    playGameTone(
+      evaluation.temperature === "scorching" || evaluation.temperature === "hot" ? "flip" : "move",
+      muted,
+    );
+    sayReaction(
+      `${evaluation.label} Go ${evaluation.relation === "higher" ? "HIGHER ↑" : "LOWER ↓"} (${maxAttempts - nextHistory.length} left).`,
+    );
+  }
+
+  const filteredCatalog =
+    categoryFilter === "all"
+      ? GAME_CATALOG
+      : GAME_CATALOG.filter((item) => item.category === categoryFilter);
+
   const avatarMood =
     phase === "victory" || phase === "defeat"
       ? "celebrating"
@@ -574,9 +1050,50 @@ function GamesPage() {
           </div>
         </header>
 
+        {/* Category Filter Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-card/70 p-1">
+            {(
+              [
+                { id: "all", label: `All (${GAME_CATALOG.length})` },
+                { id: "strategy", label: "Strategy" },
+                { id: "brain", label: "Brain" },
+                { id: "arcade", label: "Arcade" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCategoryFilter(tab.id)}
+                className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+                  categoryFilter === tab.id
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
+            <span>
+              Word Best: <strong className="text-foreground">{bests.wordStreak}</strong>
+            </span>
+            <span>
+              Math Best: <strong className="text-foreground">{bests.mathScore}</strong>
+            </span>
+            <span>
+              Simon Best: <strong className="text-foreground">L{bests.simonLevel}</strong>
+            </span>
+            <span>
+              Hunt Wins: <strong className="text-foreground">{bests.numberWins}</strong>
+            </span>
+          </div>
+        </div>
+
         {/* Game Selector Strip */}
         <nav className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Choose a game">
-          {GAME_CATALOG.map((item) => {
+          {filteredCatalog.map((item) => {
             const Icon = item.icon;
             const selected = activeGame === item.id;
             return (
@@ -868,6 +1385,265 @@ function GamesPage() {
                   </div>
                 )}
 
+                {activeGame === "wordscramble" && (
+                  <div className="flex w-full max-w-md flex-col items-center gap-4">
+                    <div className="flex w-full items-center justify-between rounded-xl border bg-background/70 px-3.5 py-2 text-xs tabular-nums">
+                      <span className="font-medium text-primary">
+                        Category: {scrambleCurrent.entry.category}
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <Flame className="size-3.5 text-amber-400" />
+                        Streak: <strong>{scrambleStreak}</strong>
+                      </span>
+                      <span>
+                        Solved: <strong>{scrambleSolved}</strong>
+                      </span>
+                    </div>
+
+                    <div
+                      className={`flex flex-wrap items-center justify-center gap-2 rounded-2xl border p-5 transition-colors ${
+                        scrambleFeedback === "correct"
+                          ? "border-emerald-400 bg-emerald-500/15"
+                          : scrambleFeedback === "wrong"
+                            ? "border-rose-400 bg-rose-500/15"
+                            : "bg-background/60"
+                      }`}
+                    >
+                      {scrambleCurrent.scrambled.split("").map((ch, idx) => (
+                        <span
+                          key={`${ch}-${idx}`}
+                          className="flex size-10 items-center justify-center rounded-xl border-2 border-primary/40 bg-card font-display text-xl font-bold text-foreground shadow-sm sm:size-12 sm:text-2xl"
+                        >
+                          {ch}
+                        </span>
+                      ))}
+                    </div>
+
+                    {scrambleHintShown && (
+                      <p className="rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-center text-xs text-amber-200">
+                        Hint: {scrambleCurrent.entry.hint} · Starts with{" "}
+                        <strong>{scrambleCurrent.entry.word[0]}</strong>
+                      </p>
+                    )}
+
+                    <form
+                      onSubmit={handleScrambleSubmit}
+                      className="flex w-full items-center gap-2"
+                    >
+                      <Input
+                        value={scrambleInput}
+                        onChange={(e) => setScrambleInput(e.target.value.toUpperCase())}
+                        placeholder="Type the unscrambled word..."
+                        className="h-11 text-center font-display text-base font-semibold uppercase tracking-widest"
+                        autoComplete="off"
+                      />
+                      <Button type="submit" className="h-11 px-5">
+                        Check
+                      </Button>
+                    </form>
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5 text-xs"
+                        onClick={() => setScrambleHintShown(true)}
+                      >
+                        <Lightbulb className="size-3.5" /> Hint
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="gap-1.5 text-xs text-muted-foreground"
+                        onClick={handleScrambleSkip}
+                      >
+                        <Shuffle className="size-3.5" /> Skip Word
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {activeGame === "mathblitz" && (
+                  <div className="flex w-full max-w-md flex-col items-center gap-4">
+                    <div className="flex w-full items-center justify-between rounded-xl border bg-background/70 px-3.5 py-2 text-xs tabular-nums">
+                      <span className="flex items-center gap-1.5 font-semibold">
+                        <Timer className="size-3.5 text-primary" />
+                        {mathTimeLeft}s
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <Flame className="size-3.5 text-amber-400" />
+                        Streak: <strong>{mathStreak}</strong>
+                      </span>
+                      <span>
+                        Score: <strong className="text-primary">{mathScore}</strong>
+                      </span>
+                    </div>
+
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={`h-full transition-all duration-500 ${
+                          mathTimeLeft <= 10 ? "bg-rose-400" : "bg-primary"
+                        }`}
+                        style={{
+                          width: `${Math.max(0, Math.min(100, (mathTimeLeft / 45) * 100))}%`,
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      className={`flex w-full items-center justify-center rounded-2xl border py-8 font-display text-4xl font-bold tracking-tight transition-colors sm:text-5xl ${
+                        mathFeedback === "correct"
+                          ? "border-emerald-400 bg-emerald-500/15 text-emerald-300"
+                          : mathFeedback === "wrong"
+                            ? "border-rose-400 bg-rose-500/15 text-rose-300"
+                            : "bg-background/60"
+                      }`}
+                    >
+                      {mathQuestion.expression} = ?
+                    </div>
+
+                    <div className="grid w-full grid-cols-2 gap-3">
+                      {mathQuestion.choices.map((choice, idx) => (
+                        <Button
+                          key={`${choice}-${idx}`}
+                          type="button"
+                          variant="outline"
+                          disabled={phase !== "playing" || mathTimeLeft <= 0}
+                          onClick={() => handleMathChoice(choice)}
+                          className="relative h-16 font-display text-2xl font-bold tabular-nums hover:border-primary hover:bg-primary/15"
+                        >
+                          <span className="absolute top-1.5 left-2.5 text-[10px] font-medium text-muted-foreground">
+                            {idx + 1}
+                          </span>
+                          {choice}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeGame === "simon" && (
+                  <div className="flex w-full max-w-sm flex-col items-center gap-4">
+                    <div className="flex w-full items-center justify-between rounded-xl border bg-background/70 px-3.5 py-2 text-xs tabular-nums">
+                      <span>
+                        Level: <strong className="text-primary">{simonLevel}</strong>
+                      </span>
+                      <span className="font-medium text-muted-foreground">
+                        {simonShowing
+                          ? "Watch pattern..."
+                          : `Tap ${simonStep + 1} / ${simonSeq.length}`}
+                      </span>
+                      <span>
+                        Best: <strong>L{bests.simonLevel}</strong>
+                      </span>
+                    </div>
+
+                    <div
+                      className="grid w-full max-w-[300px] grid-cols-2 gap-3"
+                      role="group"
+                      aria-label="Simon Pulse pads"
+                    >
+                      {SIMON_PADS.map((pad) => {
+                        const lit = simonLitPad === pad.id;
+                        const styles = SIMON_PAD_STYLES[pad.id];
+                        return (
+                          <button
+                            key={pad.id}
+                            type="button"
+                            disabled={phase !== "playing" || simonShowing}
+                            onClick={() => handleSimonPadPress(pad.id)}
+                            aria-label={`${pad.label} pulse pad`}
+                            className={`flex aspect-square items-center justify-center rounded-2xl border-2 font-display text-sm font-semibold uppercase tracking-wide transition-all duration-150 ${
+                              lit ? styles.active : styles.idle
+                            }`}
+                          >
+                            {pad.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {activeGame === "numberguess" && (
+                  <div className="flex w-full max-w-md flex-col items-center gap-4">
+                    <div className="flex w-full items-center justify-between rounded-xl border bg-background/70 px-3.5 py-2 text-xs tabular-nums">
+                      <span>
+                        Range:{" "}
+                        <strong className="text-primary">
+                          {huntRange[0]}–{huntRange[1]}
+                        </strong>
+                      </span>
+                      <span>
+                        Tries:{" "}
+                        <strong>
+                          {guessHistory.length} / {getNumberHuntMaxAttempts(difficulty)}
+                        </strong>
+                      </span>
+                    </div>
+
+                    <form
+                      onSubmit={handleNumberGuessSubmit}
+                      className="flex w-full items-center gap-2"
+                    >
+                      <Input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={guessInput}
+                        disabled={phase !== "playing"}
+                        onChange={(e) => setGuessInput(e.target.value)}
+                        placeholder={`Guess ${huntRange[0]}–${huntRange[1]}`}
+                        className="h-12 text-center font-display text-xl font-bold tabular-nums"
+                      />
+                      <Button type="submit" disabled={phase !== "playing"} className="h-12 px-6">
+                        Hunt
+                      </Button>
+                    </form>
+
+                    {guessHistory.length > 0 ? (
+                      <div className="flex w-full flex-col gap-2">
+                        {guessHistory.slice(0, 6).map((item, idx) => (
+                          <div
+                            key={`${item.value}-${idx}`}
+                            className="flex items-center justify-between rounded-xl border bg-background/60 px-3.5 py-2 text-xs"
+                          >
+                            <span className="font-display text-base font-bold tabular-nums">
+                              {item.value}
+                            </span>
+                            <span
+                              className={`font-semibold ${
+                                item.eval.temperature === "exact"
+                                  ? "text-emerald-400"
+                                  : item.eval.temperature === "scorching"
+                                    ? "text-rose-400"
+                                    : item.eval.temperature === "hot"
+                                      ? "text-orange-400"
+                                      : item.eval.temperature === "warm"
+                                        ? "text-amber-300"
+                                        : "text-cyan-300"
+                              }`}
+                            >
+                              {item.eval.label}
+                              {item.eval.relation === "higher"
+                                ? " · Higher ↑"
+                                : item.eval.relation === "lower"
+                                  ? " · Lower ↓"
+                                  : ""}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-center text-xs text-muted-foreground">
+                        Smart tip: start at 50 to split the search range in half!
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Match Outcome Overlay Bar */}
                 {(phase === "victory" || phase === "defeat" || phase === "draw") && (
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-3 rounded-xl border border-primary/35 bg-primary/10 px-4 py-2.5">
@@ -945,8 +1721,8 @@ function GamesPage() {
             <div className="w-full space-y-1.5 border-t pt-3 text-xs text-muted-foreground">
               <p className="font-medium text-foreground">Voice &amp; Chat Shortcuts</p>
               <p>
-                Try asking: “Open Games”, “Play Tic-Tac-Toe”, “Play Connect 4”, or “Play Memory
-                Match”.
+                Try asking: “Play Word Scramble”, “Play Math Blitz”, “Play Simon Pulse”, “Play
+                Number Hunt”, or “Play Connect 4”.
               </p>
             </div>
           </aside>

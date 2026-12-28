@@ -20,6 +20,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { onAuthStateChanged } from "firebase/auth";
 import { FirebaseAuthProvider } from "@/contexts/FirebaseAuthContext";
 import { LiveVoiceProvider } from "@/contexts/LiveVoiceContext";
+import { VisionProvider } from "@/vision";
 import { getFirebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
 import { applyThemeMood, readStoredThemeMood } from "@/lib/theme";
 import { captureDesktopAuthParams, getDesktopBridge } from "@/lib/desktop-auth";
@@ -213,11 +214,13 @@ function RootComponent() {
       <QueryClientProvider client={queryClient}>
         <FirebaseAuthProvider>
           <LiveVoiceProvider>
-            {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-            <Outlet />
-            <CornerTalkingBuddy />
-            <QuickCaptureModal />
-            <Toaster />
+            <VisionProvider>
+              {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+              <Outlet />
+              <CornerTalkingBuddy />
+              <QuickCaptureModal />
+              <Toaster />
+            </VisionProvider>
           </LiveVoiceProvider>
         </FirebaseAuthProvider>
       </QueryClientProvider>

@@ -101,7 +101,10 @@ export interface VisionContextValue {
   purging: boolean;
   debugScores: boolean;
   setDebugScores: (enabled: boolean) => void;
+  externalCameraActive: boolean;
   attachVideoElement: (el: HTMLVideoElement | null) => void;
+  attachExternalCamera: (el: HTMLVideoElement | null, stream: MediaStream | null) => Promise<void>;
+  recheckTracks: () => void;
   startCameraWithConsent: () => Promise<boolean>;
   stopCameraOnly: () => void;
   stopCameraAndPurge: () => Promise<void>;
@@ -225,8 +228,11 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
   const [peopleRecords, setPeopleRecords] = useState<PersonProfile[]>([]);
   const [greetings, setGreetings] = useState<GreetingEvent[]>([]);
   const [dismissedUnknownTrackIds, setDismissedUnknownTrackIds] = useState<string[]>([]);
+  const [externalCameraActive, setExternalCameraActive] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const externalCameraActiveRef = useRef(false);
+  const externalStreamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastFrameProcessedRef = useRef(0);
   const epochRef = useRef(0);
@@ -967,6 +973,94 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
     videoRef.current = el;
   }, []);
 
+  const recheckTracks = useCallback(() => {
+    tracking.invalidateAllMatches();
+  }, [tracking]);
+
+  const attachExternalCamera = useCallback(
+    async (el: HTMLVideoElement | null, stream: MediaStream | null): Promise<void> => {
+      // Do not hijack /vision's dedicated camera if it is currently active.
+      if (camera.cameraState.status === "active") {
+        return;
+      }
+
+      if (!el || !stream) {
+        if (externalCameraActiveRef.current) {
+          epochRef.current += 1;
+          externalCameraActiveRef.current = false;
+          externalStreamRef.current = null;
+          setExternalCameraActive(false);
+          cancelFrameLoop();
+          tracking.resetTracks();
+          recognition.resetRecognition();
+          livenessRef.current?.reset();
+          setTracks([]);
+          setDismissedUnknownTrackIds([]);
+          if (videoRef.current === el || !el) {
+            videoRef.current = null;
+          }
+        }
+        return;
+      }
+
+      videoRef.current = el;
+      if (externalStreamRef.current === stream && externalCameraActiveRef.current) {
+        return;
+      }
+
+      const startEpoch = epochRef.current + 1;
+      epochRef.current = startEpoch;
+      externalStreamRef.current = stream;
+      externalCameraActiveRef.current = true;
+      setExternalCameraActive(true);
+      setPurging(false);
+      purgingRef.current = false;
+      setModelHealth((prev) => ({
+        detector: prev.detector === "ready" ? "ready" : "loading",
+        landmarker: prev.landmarker === "ready" ? "ready" : "loading",
+        embedder: prev.embedder === "ready" ? "ready" : "loading",
+      }));
+
+      const detStatus = await detection.initializeDetector();
+      if (epochRef.current !== startEpoch || !externalCameraActiveRef.current) return;
+
+      if (!detStatus.detectorReady) {
+        setModelHealth({
+          detector: "unavailable",
+          landmarker: "unavailable",
+          embedder: "idle",
+          detectorMessage:
+            detStatus.error ?? "Face detector failed to initialize in this environment.",
+        });
+        return;
+      }
+
+      setModelHealth((prev) => ({
+        ...prev,
+        detector: "ready",
+        landmarker: detStatus.landmarkerReady ? "ready" : "unavailable",
+      }));
+
+      void recognition.initializeEmbedder().then((res) => {
+        if (epochRef.current !== startEpoch || !externalCameraActiveRef.current) return;
+        setModelHealth((prev) => {
+          const next: VisionModelHealth = {
+            ...prev,
+            embedder: res.ok ? "ready" : "unavailable",
+          };
+          if (res.error) {
+            next.embedderMessage = res.error;
+          }
+          return next;
+        });
+      });
+
+      lastFrameProcessedRef.current = 0;
+      runLoop(startEpoch);
+    },
+    [camera.cameraState.status, cancelFrameLoop, detection, recognition, runLoop, tracking],
+  );
+
   const capturePersonSample = useCallback(
     async (opts?: {
       trackId?: string;
@@ -1412,7 +1506,10 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
       purging,
       debugScores,
       setDebugScores,
+      externalCameraActive,
       attachVideoElement,
+      attachExternalCamera,
+      recheckTracks,
       startCameraWithConsent,
       stopCameraOnly,
       stopCameraAndPurge,
@@ -1430,7 +1527,10 @@ export function VisionProvider({ children, storageAdapter }: VisionProviderProps
     }),
     [
       authValid,
+      externalCameraActive,
+      attachExternalCamera,
       attachVideoElement,
+      recheckTracks,
       camera.cameraState,
       camera.stream,
       cancelPersonalDataVerification,
@@ -1489,4 +1589,8 @@ export function useVisionContext(): VisionContextValue {
     throw new Error("useVisionContext must be used inside a <VisionProvider>.");
   }
   return ctx;
+}
+
+export function useOptionalVisionContext(): VisionContextValue | null {
+  return useContext(VisionContext);
 }

@@ -2,8 +2,15 @@ import { createServerFn } from "@tanstack/react-start";
 import { ThinkingLevel, Type } from "@google/genai";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
-import { getGeminiClient, isRateLimitError, withGeminiRetry } from "./gemini.server";
-import { defaultSettings, settingsSchema } from "./workspace";
+import {
+  cooldownDurationForError,
+  getGeminiClient,
+  isModelOnCooldown,
+  markModelCooldown,
+  withGeminiRetry,
+  withTimeout,
+} from "./gemini.server";
+import { CHAT_FALLBACK_MODEL, CHAT_HIGH_MODEL, CHAT_LOW_MODEL } from "./model-routing";
 
 const planResponseSchema = z.object({
   summary: z.string().optional().default("Schedule assembled for your day."),
@@ -79,20 +86,28 @@ ${data.works}`;
         { maxRetries: 1, baseDelayMs: 700 },
       );
 
+    const plannerModels = [
+      CHAT_HIGH_MODEL,
+      CHAT_LOW_MODEL,
+      CHAT_FALLBACK_MODEL,
+      "gemini-4-hydrogen",
+    ];
+    const orderedModels = [
+      ...plannerModels.filter((m) => !isModelOnCooldown(m)),
+      ...plannerModels.filter((m) => isModelOnCooldown(m)),
+    ];
     let response;
-    try {
-      response = await runModel("gemini-4-neon", true);
-    } catch {
+    let lastErr: unknown = null;
+    for (const model of orderedModels) {
       try {
-        response = await runModel("gemini-4-hydrogen", true);
+        response = await withTimeout(runModel(model, false), 16_000, `Planner ${model}`);
+        break;
       } catch (err) {
-        if (isRateLimitError(err)) {
-          response = await runModel("gemini-3.1-flash-lite", false);
-        } else {
-          throw err;
-        }
+        lastErr = err;
+        markModelCooldown(model, cooldownDurationForError(err));
       }
     }
+    if (!response) throw lastErr ?? new Error("Could not assemble schedule right now.");
 
     const parsed = planResponseSchema.parse(JSON.parse((response.text ?? "{}").trim()));
     const insertedTasks = await context.repo.createPlannerTasksBatch(

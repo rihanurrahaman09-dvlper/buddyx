@@ -1,7 +1,20 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, Camera, CameraOff, Lock, ScanFace, Sparkles, Users } from "lucide-react";
+import {
+  AlertTriangle,
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  Lock,
+  RefreshCw,
+  ScanFace,
+  Sparkles,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { VISION_CONFIG } from "../config/vision.config";
 import { useVisionContext } from "../context/VisionContext";
 import { CameraView } from "./CameraView";
@@ -14,9 +27,60 @@ import { CameraView } from "./CameraView";
 export function HomeFaceRecognitionCard() {
   const vision = useVisionContext();
   const [checkingFace, setCheckingFace] = useState(false);
+  const [enrollingTrackId, setEnrollingTrackId] = useState<string | null>(null);
+  const [personName, setPersonName] = useState("");
+  const [relationship, setRelationship] = useState("Friend");
+  const [consent, setConsent] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const isCameraActive = vision.cameraState.status === "active";
   const maxGallery = VISION_CONFIG.adaptiveLearning.maxGallerySize;
+
+  const handleSaveNewFace = async () => {
+    if (!enrollingTrackId) return;
+    const cleanName = personName.trim();
+    if (!cleanName) {
+      setFeedback({ kind: "error", text: "Enter a name first." });
+      return;
+    }
+    if (!consent) {
+      setFeedback({ kind: "error", text: "Confirm permission to save this face." });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const sample = await vision.capturePersonSample({ trackId: enrollingTrackId });
+      if (!sample.ok || !sample.vector) {
+        setFeedback({ kind: "error", text: sample.error ?? "Hold face steady and try again." });
+        return;
+      }
+      const saved = await vision.savePersonEnrollment({
+        name: cleanName,
+        relationship: relationship.trim() || "Friend",
+        consentConfirmed: true,
+        samples: [
+          {
+            vector: sample.vector,
+            angle: "single",
+            qualityScore: sample.qualityScore ?? 0.5,
+          },
+        ],
+      });
+      if (!saved.ok) {
+        setFeedback({ kind: "error", text: saved.error ?? "Could not save this face." });
+        return;
+      }
+      vision.recheckTracks();
+      setFeedback({ kind: "ok", text: `Saved ${cleanName}. Recognizing now.` });
+      setEnrollingTrackId(null);
+      setPersonName("");
+      setConsent(false);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleToggleCamera = () => {
     if (isCameraActive) {
@@ -137,25 +201,147 @@ export function HomeFaceRecognitionCard() {
             onRetry={() => void vision.retryVision()}
           />
           {vision.tracks.length > 0 && (
-            <div className="space-y-1.5" data-testid="home-detected-people-list">
-              <p className="text-[10px] font-medium text-muted-foreground">
-                {vision.tracks.length} person{vision.tracks.length === 1 ? "" : "s"} detected
-                separately
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {vision.tracks.map((track) => (
-                  <span
-                    key={track.trackId}
-                    className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
-                      track.match.state === "HIGH_CONFIDENCE_MATCH"
-                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                        : "border-amber-500/40 bg-amber-500/10 text-amber-200"
-                    }`}
-                  >
-                    {track.label} · {track.displayStatus} ({track.trackId})
-                  </span>
-                ))}
+            <div className="space-y-2" data-testid="home-detected-people-list">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-medium text-muted-foreground">
+                  {vision.tracks.length} person{vision.tracks.length === 1 ? "" : "s"} detected
+                  separately
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-[10px]"
+                  onClick={() => {
+                    setFeedback(null);
+                    vision.recheckTracks();
+                  }}
+                >
+                  <RefreshCw className="size-3" /> Recognize
+                </Button>
               </div>
+              <div className="flex flex-wrap gap-1.5">
+                {vision.tracks.map((track) => {
+                  const matched = track.match.state === "HIGH_CONFIDENCE_MATCH";
+                  const unknown =
+                    track.confirmed && !matched && track.match.state !== "LOW_QUALITY_FACE";
+                  return (
+                    <span
+                      key={track.trackId}
+                      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                        matched
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                          : "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                      }`}
+                    >
+                      <span>
+                        {track.label} · {track.displayStatus} ({track.trackId})
+                      </span>
+                      {unknown && (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-0.5 rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/30"
+                          onClick={() => {
+                            setEnrollingTrackId(track.trackId);
+                            setPersonName("");
+                            setRelationship("Friend");
+                            setConsent(false);
+                            setFeedback(null);
+                          }}
+                        >
+                          <UserPlus className="size-2.5" /> Add
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {feedback && (
+                <p
+                  className={`flex items-center gap-1 text-[11px] ${
+                    feedback.kind === "ok" ? "text-emerald-300" : "text-amber-300"
+                  }`}
+                >
+                  {feedback.kind === "ok" && <CheckCircle2 className="size-3 shrink-0" />}
+                  <span>{feedback.text}</span>
+                </p>
+              )}
+
+              {enrollingTrackId && (
+                <div className="space-y-2 rounded-xl border border-border bg-background/75 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold">Add new face ({enrollingTrackId})</p>
+                    <button
+                      type="button"
+                      className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                      aria-label="Close add face form"
+                      onClick={() => {
+                        setEnrollingTrackId(null);
+                        setFeedback(null);
+                      }}
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                  {vision.ownerProfile && !vision.ownerEditAuthorized ? (
+                    <p className="flex items-center gap-1.5 text-[11px] text-amber-200">
+                      <Lock className="size-3.5 shrink-0" />
+                      <span>
+                        Verify {vision.ownerProfile.name}&apos;s face first to add new people.
+                      </span>
+                    </p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <Input
+                          placeholder="Name"
+                          aria-label="Person name"
+                          value={personName}
+                          onChange={(e) => setPersonName(e.target.value)}
+                          className="h-8 text-xs"
+                        />
+                        <Input
+                          placeholder="Relation (Friend)"
+                          aria-label="Relationship"
+                          value={relationship}
+                          onChange={(e) => setRelationship(e.target.value)}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <label className="flex items-start gap-1.5 text-[10px] text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          checked={consent}
+                          onChange={(e) => setConsent(e.target.checked)}
+                          className="mt-0.5 size-3 accent-primary"
+                        />
+                        <span>I confirm permission to save this face on my device.</span>
+                      </label>
+                      <div className="flex justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 text-[11px]"
+                          onClick={() => setEnrollingTrackId(null)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={saving}
+                          className="h-7 text-[11px]"
+                          onClick={() => void handleSaveNewFace()}
+                        >
+                          {saving ? "Saving…" : "Save face"}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
