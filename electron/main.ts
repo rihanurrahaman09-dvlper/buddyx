@@ -4,6 +4,7 @@ import { app, BrowserWindow, ipcMain, net, protocol, safeStorage, session, shell
 import {
   registerBuddyxProtocolAndSingleInstance,
   registerDesktopAuthHost,
+  resolveDesktopStartUrl,
   startDesktopLoopbackServer,
   validateExternalBrowserUrl,
   type DesktopAuthHostController,
@@ -27,24 +28,6 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-
-const DEFAULT_PACKAGED_APP_URL = "https://buddyxbrain.lovable.app";
-const DEFAULT_DEV_APP_URL = "http://localhost:3000";
-
-function resolveStartUrl(): string {
-  const configured = process.env["BUDDYX_APP_URL"]?.trim();
-  if (configured) {
-    try {
-      const parsed = new URL(configured);
-      if (parsed.protocol === "https:" || (!app.isPackaged && parsed.protocol === "http:")) {
-        return parsed.toString();
-      }
-    } catch {
-      // fall through to default URL
-    }
-  }
-  return app.isPackaged ? DEFAULT_PACKAGED_APP_URL : DEFAULT_DEV_APP_URL;
-}
 
 function resolveTrustedOrigins(startUrl: string): string[] {
   const origins = new Set<string>([new URL(startUrl).origin]);
@@ -70,7 +53,10 @@ function resolveTrustedOrigins(startUrl: string): string[] {
   return Array.from(origins);
 }
 
-const appStartUrl = resolveStartUrl();
+const appStartUrl = resolveDesktopStartUrl({
+  configuredUrl: process.env["BUDDYX_APP_URL"],
+  isPackaged: app.isPackaged,
+});
 const trustedOrigins = resolveTrustedOrigins(appStartUrl);
 
 let mainWindow: BrowserWindow | null = null;
@@ -176,6 +162,13 @@ if (acquiredLock) {
       appRootPath: app.getAppPath(),
     });
     registerVisionAssetProtocol(assetsDir);
+
+    await Promise.all([
+      session.defaultSession
+        .clearStorageData({ storages: ["serviceworkers", "cachestorage"] })
+        .catch(() => {}),
+      session.defaultSession.clearCache().catch(() => {}),
+    ]);
 
     installVisionCameraPermissions({
       session: session.defaultSession,

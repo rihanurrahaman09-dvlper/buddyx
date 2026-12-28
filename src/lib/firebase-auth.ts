@@ -252,6 +252,22 @@ export async function signUpWithEmail(
   return { user: credential.user, verificationEmailSent };
 }
 
+async function ensureProfileBounded(user: User, timeoutMs = 4000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      ensureUserProfile(user),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } catch {
+    // Profile fallback stays available from Firebase Auth claims
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 function assertPopupAllowedOutsideElectron(): void {
   if (isElectronDesktopEnvironment()) {
     throw Object.assign(new Error("Popup sign-in is disabled in BuddyX Desktop."), {
@@ -264,7 +280,7 @@ export async function signInWithGoogle(): Promise<User> {
   assertPopupAllowedOutsideElectron();
   const auth = getFirebaseAuth();
   const credential = await signInWithPopup(auth, createGoogleAuthProvider());
-  await ensureUserProfile(credential.user);
+  await ensureProfileBounded(credential.user);
   return credential.user;
 }
 
@@ -273,7 +289,7 @@ export async function signInWithGoogleWithTokens(): Promise<GoogleSignInWithToke
   const auth = getFirebaseAuth();
   const credential = await signInWithPopup(auth, createGoogleAuthProvider());
   const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
-  await ensureUserProfile(credential.user);
+  await ensureProfileBounded(credential.user);
   return { user: credential.user, idToken, oauthAccessToken };
 }
 
@@ -303,7 +319,7 @@ export async function completeGoogleRedirectSignIn(): Promise<GoogleSignInWithTo
           return null;
         }
         const { idToken, oauthAccessToken } = extractGoogleOAuthTokens(credential);
-        await ensureUserProfile(credential.user);
+        await ensureProfileBounded(credential.user);
         return { user: credential.user, idToken, oauthAccessToken };
       } catch (error) {
         redirectResultPromise = null;
@@ -315,7 +331,7 @@ export async function completeGoogleRedirectSignIn(): Promise<GoogleSignInWithTo
 }
 
 export async function ensureCurrentFirebaseUserProfile(user: User): Promise<void> {
-  await ensureUserProfile(user);
+  await ensureProfileBounded(user);
 }
 
 export async function signInWithGoogleCredential(tokens: {

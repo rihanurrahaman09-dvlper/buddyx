@@ -312,7 +312,6 @@ export function captureDesktopAuthParams(search: string, bridge?: DesktopBridge)
     const params = new URLSearchParams(search.replace(/^\?/, ""));
     const cb = params.get("desktop_callback");
     if (isAllowedDesktopTarget(cb)) {
-      window.localStorage.setItem(DESKTOP_CALLBACK_KEY, cb);
       window.sessionStorage.setItem(DESKTOP_CALLBACK_KEY, cb);
     }
     const red = params.get("desktop_redirect");
@@ -322,15 +321,17 @@ export function captureDesktopAuthParams(search: string, bridge?: DesktopBridge)
         ? DEFAULT_DESKTOP_REDIRECT
         : null;
     if (targetRedirect) {
-      window.localStorage.setItem(DESKTOP_REDIRECT_KEY, targetRedirect);
       window.sessionStorage.setItem(DESKTOP_REDIRECT_KEY, targetRedirect);
     }
     const state = params.get("state");
     if (state && state.trim() && !params.get("id_token") && !params.get("error")) {
       const trimmedState = state.trim();
-      window.localStorage.setItem(DESKTOP_ACTIVE_STATE_KEY, trimmedState);
       window.sessionStorage.setItem(DESKTOP_ACTIVE_STATE_KEY, trimmedState);
     }
+    // Never leave persistent handoff targets in localStorage across unrelated web logins.
+    window.localStorage.removeItem(DESKTOP_CALLBACK_KEY);
+    window.localStorage.removeItem(DESKTOP_REDIRECT_KEY);
+    window.localStorage.removeItem(DESKTOP_ACTIVE_STATE_KEY);
   } catch {
     // ignore storage failures
   }
@@ -343,15 +344,9 @@ export function readStoredDesktopTargets(): {
 } {
   if (typeof window === "undefined") return { callback: null, redirect: null, state: null };
   try {
-    const rawCb =
-      window.sessionStorage.getItem(DESKTOP_CALLBACK_KEY) ||
-      window.localStorage.getItem(DESKTOP_CALLBACK_KEY);
-    const rawRed =
-      window.sessionStorage.getItem(DESKTOP_REDIRECT_KEY) ||
-      window.localStorage.getItem(DESKTOP_REDIRECT_KEY);
-    const rawState =
-      window.sessionStorage.getItem(DESKTOP_ACTIVE_STATE_KEY) ||
-      window.localStorage.getItem(DESKTOP_ACTIVE_STATE_KEY);
+    const rawCb = window.sessionStorage.getItem(DESKTOP_CALLBACK_KEY);
+    const rawRed = window.sessionStorage.getItem(DESKTOP_REDIRECT_KEY);
+    const rawState = window.sessionStorage.getItem(DESKTOP_ACTIVE_STATE_KEY);
     return {
       callback: isAllowedDesktopTarget(rawCb) ? rawCb : null,
       redirect: isAllowedDesktopTarget(rawRed) ? rawRed : null,

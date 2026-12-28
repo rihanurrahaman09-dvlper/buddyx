@@ -169,9 +169,13 @@ function RootComponent() {
   useEffect(() => {
     const storedTheme = readStoredThemeMood();
     if (storedTheme) applyThemeMood(storedTheme);
+    const isDesktopApp = isElectronDesktopEnvironment(getDesktopBridge());
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      if (import.meta.env.PROD) {
-        void navigator.serviceWorker.register("/sw.js").catch(() => {});
+      if (import.meta.env.PROD && !isDesktopApp) {
+        void navigator.serviceWorker
+          .register("/sw.js", { updateViaCache: "none" })
+          .then((reg) => reg.update().catch(() => {}))
+          .catch(() => {});
       } else {
         void navigator.serviceWorker
           .getRegistrations()

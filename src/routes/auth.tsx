@@ -63,6 +63,7 @@ interface DesktopHandoffState {
   deepLinkUrl: string;
   localCallbackUrl: string | null;
   email: string | null;
+  deliveredVia: "loopback" | "deeplink" | "manual";
 }
 
 export const Route = createFileRoute("/auth")({
@@ -88,11 +89,13 @@ function AuthPage() {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [voiceChoice, setVoiceChoice] = useState<BotGender>("neutral");
+  const [desktopExternalReady, setDesktopExternalReady] = useState(false);
   const [desktopWaiting, setDesktopWaiting] = useState<DesktopWaitingState | null>(null);
   const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoffState | null>(null);
   const [desktopHandoffRecovery, setDesktopHandoffRecovery] = useState(false);
   const [webRedirectRecovery, setWebRedirectRecovery] = useState<string | null>(null);
   const [desktopStatusError, setDesktopStatusError] = useState<string | null>(null);
+  const [popupBlockedFullTabUrl, setPopupBlockedFullTabUrl] = useState<string | null>(null);
   const navigate = useNavigate();
   const autoAuthStartedRef = useRef(false);
   const waitTimeoutRef = useRef<number | null>(null);
@@ -133,13 +136,17 @@ function AuthPage() {
     }
   }
 
-  function finishDesktopExternalHandoff(result: {
+  async function finishDesktopExternalHandoff(result: {
     user: { email: string | null };
     idToken: string | null;
     oauthAccessToken: string | null;
-  }): boolean {
+  }): Promise<boolean> {
     const activeTargets = initialTargetsRef.current ?? readStoredDesktopTargets();
-    if (!activeTargets.callback && !activeTargets.redirect) {
+    const urlParams = new URLSearchParams(window.location.search);
+    const callbackTarget = activeTargets.callback || urlParams.get("desktop_callback");
+    const redirectTarget = activeTargets.redirect || urlParams.get("desktop_redirect");
+    const state = activeTargets.state || urlParams.get("state");
+    if (!callbackTarget && !redirectTarget) {
       return false;
     }
     if (!result.idToken && !result.oauthAccessToken) {
@@ -154,29 +161,29 @@ function AuthPage() {
     const handoffUrls = buildDesktopHandoffUrls({
       idToken: result.idToken,
       oauthAccessToken: result.oauthAccessToken,
-      callbackTarget: activeTargets.callback,
-      redirectTarget: activeTargets.redirect,
-      state: activeTargets.state,
+      callbackTarget,
+      redirectTarget,
+      state,
       next: extracted?.next || initialTargetNextRef.current || "/chat",
     });
     clearStoredDesktopTargets();
     stripAuthParamsFromCurrentUrl();
     try {
-      window.sessionStorage.removeItem(
-        `${REDIRECT_STARTED_PREFIX}${activeTargets.state || "default"}`,
-      );
+      window.sessionStorage.removeItem(`${REDIRECT_STARTED_PREFIX}${state || "default"}`);
     } catch {
       // ignore storage errors
     }
-    void signOutFirebase().catch(() => {});
+    await signOutFirebase().catch(() => {});
+    const deliveredVia = await deliverDesktopAuthResult(handoffUrls);
     setGoogleBusy(false);
+    setDesktopExternalReady(false);
     setDesktopHandoffRecovery(false);
     setDesktopHandoff({
       deepLinkUrl: handoffUrls.deepLinkUrl,
       localCallbackUrl: handoffUrls.localCallbackUrl,
       email: result.user.email,
+      deliveredVia,
     });
-    deliverDesktopAuthResult(handoffUrls);
     return true;
   }
 
@@ -302,6 +309,7 @@ function AuthPage() {
         return;
       }
 
+      // Silently honor any returning redirect credential without failing when none is present.
       try {
         const redirectResult = await completeGoogleRedirectSignIn();
         if (!active) return;
@@ -309,7 +317,7 @@ function AuthPage() {
           clearPendingWebGoogleRedirect();
           const activeTargets = initialTargetsRef.current ?? readStoredDesktopTargets();
           if (activeTargets.callback || activeTargets.redirect) {
-            finishDesktopExternalHandoff(redirectResult);
+            await finishDesktopExternalHandoff(redirectResult);
             return;
           }
           setGoogleBusy(false);
@@ -363,6 +371,9 @@ function AuthPage() {
         } else if (alreadyStartedInSession) {
           setGoogleBusy(false);
           setDesktopHandoffRecovery(true);
+        } else {
+          setGoogleBusy(false);
+          setDesktopExternalReady(true);
         }
         return;
       }
@@ -394,6 +405,7 @@ function AuthPage() {
     setBusy(true);
     setDesktopStatusError(null);
     setWebRedirectRecovery(null);
+    setPopupBlockedFullTabUrl(null);
     const targetNextPath =
       initialTargetNextRef.current ||
       resolveWebRedirectTargetPath(
@@ -429,9 +441,54 @@ function AuthPage() {
     }
   }
 
+  async function completeDesktopHandoffWindowFallback() {
+    setDesktopStatusError(null);
+    setPopupBlockedFullTabUrl(null);
+    setGoogleBusy(true);
+    try {
+      const result = await signInWithGoogleWithTokens();
+      await finishDesktopExternalHandoff(result);
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? String((error as { code?: unknown }).code)
+          : "";
+      const friendly =
+        code === "auth/popup-blocked"
+          ? "Your browser blocked the Google sign-in window. Allow pop-ups for this site and click Continue with Google again."
+          : getFriendlyFirebaseAuthError(error);
+      setDesktopStatusError(friendly);
+      toast.error(friendly);
+      setGoogleBusy(false);
+    }
+  }
+
+  async function completeWebWindowFallback() {
+    setDesktopStatusError(null);
+    setPopupBlockedFullTabUrl(null);
+    setGoogleBusy(true);
+    const targetNextPath =
+      initialTargetNextRef.current ||
+      resolveWebRedirectTargetPath(window.location.search, readPendingWebGoogleRedirect(), "/chat");
+    try {
+      await signInWithGoogle();
+      clearPendingWebGoogleRedirect();
+      setWebRedirectRecovery(null);
+      toast.success("Signed in with Google");
+      void navigate({ to: targetNextPath as never, replace: true });
+    } catch (error) {
+      const friendly = getFriendlyFirebaseAuthError(error);
+      setDesktopStatusError(friendly);
+      toast.error(friendly);
+    } finally {
+      setGoogleBusy(false);
+    }
+  }
+
   async function google() {
     setDesktopStatusError(null);
     setWebRedirectRecovery(null);
+    setPopupBlockedFullTabUrl(null);
     setGoogleBusy(true);
     const bridge = getDesktopBridge();
     const isElectronApp = isElectronDesktopEnvironment(bridge);
@@ -474,6 +531,8 @@ function AuthPage() {
     const targets = readStoredDesktopTargets();
     const urlParams = new URLSearchParams(window.location.search);
     const isDesktopHandoff = Boolean(
+      desktopExternalReady ||
+      desktopHandoffRecovery ||
       targets.callback ||
       targets.redirect ||
       urlParams.get("desktop_callback") ||
@@ -483,14 +542,7 @@ function AuthPage() {
 
     if (isDesktopHandoff) {
       captureDesktopAuthParams(window.location.search, bridge);
-      try {
-        await signInWithGoogleRedirect();
-      } catch (error) {
-        const friendly = getFriendlyFirebaseAuthError(error);
-        setDesktopStatusError(friendly);
-        toast.error(friendly);
-        setGoogleBusy(false);
-      }
+      await completeDesktopHandoffWindowFallback();
       return;
     }
 
@@ -498,18 +550,24 @@ function AuthPage() {
       try {
         await signInWithGoogle();
         clearPendingWebGoogleRedirect();
+        toast.success("Signed in with Google");
         void navigate({ to: targetNextPath as never, replace: true });
       } catch (error) {
         const code =
           error && typeof error === "object" && "code" in error
             ? String((error as { code?: unknown }).code)
             : "";
-        const friendly =
-          code === "auth/popup-blocked"
-            ? "This embedded preview blocked the sign-in window. Please open BuddyX in a full browser tab to sign in with Google."
-            : getFriendlyFirebaseAuthError(error);
-        setDesktopStatusError(friendly);
-        toast.error(friendly);
+        if (code === "auth/popup-blocked") {
+          setPopupBlockedFullTabUrl(window.location.href);
+          const friendly =
+            "This embedded preview blocked the sign-in window. Please open BuddyX in a full browser tab to sign in with Google.";
+          setDesktopStatusError(friendly);
+          toast.error(friendly);
+        } else {
+          const friendly = getFriendlyFirebaseAuthError(error);
+          setDesktopStatusError(friendly);
+          toast.error(friendly);
+        }
       } finally {
         setGoogleBusy(false);
       }
@@ -528,40 +586,6 @@ function AuthPage() {
     }
   }
 
-  async function completeWebWindowFallback() {
-    setDesktopStatusError(null);
-    setGoogleBusy(true);
-    const targetNextPath =
-      initialTargetNextRef.current ||
-      resolveWebRedirectTargetPath(window.location.search, readPendingWebGoogleRedirect(), "/chat");
-    try {
-      await signInWithGoogle();
-      clearPendingWebGoogleRedirect();
-      setWebRedirectRecovery(null);
-      void navigate({ to: targetNextPath as never, replace: true });
-    } catch (error) {
-      const friendly = getFriendlyFirebaseAuthError(error);
-      setDesktopStatusError(friendly);
-      toast.error(friendly);
-    } finally {
-      setGoogleBusy(false);
-    }
-  }
-
-  async function completeDesktopHandoffWindowFallback() {
-    setDesktopStatusError(null);
-    setGoogleBusy(true);
-    try {
-      const result = await signInWithGoogleWithTokens();
-      finishDesktopExternalHandoff(result);
-    } catch (error) {
-      const friendly = getFriendlyFirebaseAuthError(error);
-      setDesktopStatusError(friendly);
-      toast.error(friendly);
-      setGoogleBusy(false);
-    }
-  }
-
   function cancelDesktopWait() {
     clearWaitTimer();
     if (desktopWaiting?.state) {
@@ -570,6 +594,14 @@ function AuthPage() {
     setDesktopWaiting(null);
     setGoogleBusy(false);
     setDesktopStatusError("Google sign-in was cancelled. You can start again anytime.");
+  }
+
+  function cancelDesktopExternalHandoff() {
+    clearStoredDesktopTargets();
+    stripAuthParamsFromCurrentUrl();
+    setDesktopExternalReady(false);
+    setGoogleBusy(false);
+    setDesktopStatusError("Desktop sign-in was cancelled. You can close this browser tab.");
   }
 
   async function copyExternalAuthUrl() {
@@ -600,9 +632,19 @@ function AuthPage() {
           {desktopStatusError && (
             <div
               role="alert"
-              className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+              className="mb-4 space-y-2.5 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
             >
-              {desktopStatusError}
+              <p>{desktopStatusError}</p>
+              {popupBlockedFullTabUrl && (
+                <a
+                  href={popupBlockedFullTabUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-8 w-full items-center justify-center rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                >
+                  Open BuddyX in New Tab
+                </a>
+              )}
             </div>
           )}
 
@@ -651,9 +693,13 @@ function AuthPage() {
               <div className="space-y-1">
                 <p className="font-medium text-foreground">Signed in to Google</p>
                 <p className="text-xs text-muted-foreground">
-                  {desktopHandoff.email
-                    ? `Signed in as ${desktopHandoff.email}. Returning you to BuddyX Desktop.`
-                    : "Returning your verified sign-in session to BuddyX Desktop."}
+                  {desktopHandoff.deliveredVia === "loopback"
+                    ? desktopHandoff.email
+                      ? `Signed in as ${desktopHandoff.email}. BuddyX Desktop has been unlocked—you can return to the app and close this tab.`
+                      : "BuddyX Desktop has been unlocked—you can return to the app and close this tab."
+                    : desktopHandoff.email
+                      ? `Signed in as ${desktopHandoff.email}. Returning you to BuddyX Desktop.`
+                      : "Returning your verified sign-in session to BuddyX Desktop."}
                 </p>
               </div>
               <a
@@ -670,6 +716,50 @@ function AuthPage() {
                   Complete via local desktop callback
                 </a>
               )}
+            </div>
+          ) : desktopExternalReady ? (
+            <div className="space-y-4 rounded-xl border border-border/70 bg-background/60 p-4 text-center text-sm">
+              <div className="space-y-1">
+                <p className="font-medium text-foreground">Sign in for BuddyX Desktop</p>
+                <p className="text-xs text-muted-foreground">
+                  Click below to select your Google account and connect the BuddyX Desktop app.
+                </p>
+              </div>
+              <Button
+                type="button"
+                disabled={googleBusy}
+                className="h-10 w-full gap-2 rounded-lg"
+                onClick={() => void completeDesktopHandoffWindowFallback()}
+              >
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24">
+                  <path
+                    fill="#4285F4"
+                    d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                  />
+                </svg>
+                {googleBusy ? "Signing in…" : "Continue with Google"}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="w-full"
+                onClick={cancelDesktopExternalHandoff}
+              >
+                Cancel
+              </Button>
             </div>
           ) : desktopWaiting ? (
             <div className="space-y-4 rounded-xl border border-border/70 bg-background/60 p-4 text-center text-sm">

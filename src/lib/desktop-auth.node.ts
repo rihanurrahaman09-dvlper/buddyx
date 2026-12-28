@@ -173,19 +173,19 @@ test("stripAuthTokensFromSearch cleans auth params while preserving unrelated pa
 
 test("launchExternalBrowserAuth awaits async Electron IPC results and handles failures cleanly", async () => {
   assert.equal(
-    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+    await launchExternalBrowserAuth("https://buddyxbrain.ai.studio/auth", {
       openExternalAuth: async () => true,
     }),
     true,
   );
   assert.equal(
-    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+    await launchExternalBrowserAuth("https://buddyxbrain.ai.studio/auth", {
       openExternalAuth: async () => false,
     }),
     false,
   );
   assert.equal(
-    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+    await launchExternalBrowserAuth("https://buddyxbrain.ai.studio/auth", {
       openExternalAuth: async () => {
         throw new Error("IPC error");
       },
@@ -193,13 +193,13 @@ test("launchExternalBrowserAuth awaits async Electron IPC results and handles fa
     false,
   );
   assert.equal(
-    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", {
+    await launchExternalBrowserAuth("https://buddyxbrain.ai.studio/auth", {
       openExternalUrl: async () => true,
     }),
     true,
   );
   assert.equal(
-    await launchExternalBrowserAuth("https://buddyxbrain.lovable.app/auth", undefined),
+    await launchExternalBrowserAuth("https://buddyxbrain.ai.studio/auth", undefined),
     false,
   );
 });

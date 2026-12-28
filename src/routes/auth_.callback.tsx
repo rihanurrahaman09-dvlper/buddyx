@@ -130,7 +130,7 @@ function AuthCallbackPage() {
               deepLinkUrl: urls.deepLinkUrl,
               localCallbackUrl: urls.localCallbackUrl,
             });
-            deliverDesktopAuthResult(urls);
+            void deliverDesktopAuthResult(urls);
             return;
           }
           void navigate({ to: targetNextPath as never, replace: true });
@@ -200,11 +200,9 @@ function AuthCallbackPage() {
             <p className="mt-2 break-words text-sm text-muted-foreground">{errorMessage}</p>
             <Link
               to="/auth"
-              search={
-                initialTargetNextRef.current && initialTargetNextRef.current !== "/chat"
-                  ? ({ next: initialTargetNextRef.current } as never)
-                  : undefined
-              }
+              {...(initialTargetNextRef.current && initialTargetNextRef.current !== "/chat"
+                ? { search: { next: initialTargetNextRef.current } as never }
+                : {})}
               className="mt-6 inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
             >
               Back to sign in

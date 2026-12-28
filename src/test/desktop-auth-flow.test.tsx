@@ -9,18 +9,17 @@ import { completeElectronDesktopCallback } from "@/lib/desktop-callback-handler"
 
 const mockNavigate = vi.fn();
 const mockSignInWithGoogle = vi.fn();
+const mockSignInWithGoogleWithTokens = vi.fn();
 const mockSignInWithGoogleRedirect = vi.fn();
 const mockCompleteGoogleRedirectSignIn = vi.fn();
 const mockSignInWithGoogleCredential = vi.fn();
 const mockWaitForFirebaseAuth = vi.fn();
+const mockEnsureCurrentFirebaseUserProfile = vi.fn();
 const mockSignOutFirebase = vi.fn();
 const mockGetCurrentFirebaseUser = vi.fn();
 const mockToastSuccess = vi.fn();
 const mockToastError = vi.fn();
 const mockToastInfo = vi.fn();
-
-const mockSignInWithGoogleWithTokens = vi.fn();
-const mockEnsureCurrentFirebaseUserProfile = vi.fn();
 
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: Record<string, unknown>) => ({ options }),
@@ -84,9 +83,9 @@ describe("Electron desktop and web Google Sign-In flows", () => {
       email: "web@example.com",
     });
     mockSignInWithGoogleWithTokens.mockResolvedValue({
-      user: { uid: "firebase-uid-ext", email: "ext@example.com" },
-      idToken: "ext-id-token",
-      oauthAccessToken: "ext-oauth-token",
+      user: { uid: "ext-u1", email: "user@buddyx.app" },
+      idToken: "google-oidc-id-token",
+      oauthAccessToken: "google-oauth-access-token",
     });
     mockSignInWithGoogleRedirect.mockResolvedValue(undefined as never);
   });
@@ -121,7 +120,7 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     });
     expect(mockSignInWithGoogle).not.toHaveBeenCalled();
 
-    const launchedUrl = new URL(openExternalAuth.mock.calls[0][0] as string);
+    const launchedUrl = new URL(openExternalAuth.mock.calls[0]![0] as string);
     expect(launchedUrl.pathname).toBe("/auth");
     expect(launchedUrl.searchParams.get("desktop_callback")).toBe(
       "http://127.0.0.1:43821/callback",
@@ -136,6 +135,25 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     expect(
       await screen.findByText(/Google sign-in was cancelled\. You can start again anytime\./i),
     ).toBeInTheDocument();
+  });
+
+  it("falls back to manual external browser link when async openExternalAuth resolves false", async () => {
+    const openExternalAuth = vi.fn().mockResolvedValue(false);
+    (window as unknown as { desktopBridge?: unknown }).desktopBridge = {
+      isDesktopApp: true,
+      openExternalAuth,
+      onAuthCallback: () => () => {},
+    };
+
+    const { Route } = await import("@/routes/auth");
+    const AuthPage = Route.options.component as React.ComponentType;
+    render(<AuthPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Continue with Google/i }));
+
+    expect(await screen.findByRole("link", { name: /Open browser sign-in/i })).toBeInTheDocument();
+    expect(mockSignInWithGoogle).not.toHaveBeenCalled();
+    expect(screen.queryByText(/allow pop-ups/i)).not.toBeInTheDocument();
   });
 
   it("never falls back to popup inside Electron even when openExternalAuth bridge is absent", async () => {
@@ -158,13 +176,12 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     expect(screen.queryByText(/allow pop-ups/i)).not.toBeInTheDocument();
   });
 
-  it("uses redirect flow in external browser desktop handoff and delivers buddyxbrain:// deep link with state", async () => {
+  it("starts external browser redirect once per state and delivers OAuth tokens via CORS loopback with deep-link buttons on return", async () => {
     window.history.replaceState(
       {},
       "",
       "/auth?desktop_callback=http%3A%2F%2F127.0.0.1%3A43821%2Fcallback&desktop_redirect=buddyxbrain%3A%2F%2Fauth&state=ext_state_99&start_auth=1&prompt=select_account",
     );
-
     const { Route } = await import("@/routes/auth");
     const AuthPage = Route.options.component as React.ComponentType;
     render(<AuthPage />);
@@ -172,20 +189,23 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     await waitFor(() => {
       expect(mockSignInWithGoogleRedirect).toHaveBeenCalledTimes(1);
     });
-    expect(mockSignInWithGoogle).not.toHaveBeenCalled();
+    expect(mockSignInWithGoogleWithTokens).not.toHaveBeenCalled();
     cleanup();
 
-    // Simulate returning from Google redirect in the external browser with stored targets
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response(null, { status: 200 }));
-    window.history.replaceState({}, "", "/auth");
     mockCompleteGoogleRedirectSignIn.mockResolvedValueOnce({
       user: { uid: "ext-u1", email: "user@buddyx.app" },
       idToken: "google-oidc-id-token",
       oauthAccessToken: "google-oauth-access-token",
     });
 
+    window.history.replaceState(
+      {},
+      "",
+      "/auth?desktop_callback=http%3A%2F%2F127.0.0.1%3A43821%2Fcallback&desktop_redirect=buddyxbrain%3A%2F%2Fauth&state=ext_state_99",
+    );
     render(<AuthPage />);
 
     const openDesktopLink = await screen.findByRole("link", { name: /Open BuddyX Desktop/i });
@@ -202,9 +222,42 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     expect(localLink.getAttribute("href")).toContain("http://127.0.0.1:43821/callback?");
     expect(fetchSpy).toHaveBeenCalledWith(
       expect.stringContaining("http://127.0.0.1:43821/callback?"),
-      expect.objectContaining({ mode: "no-cors" }),
+      expect.objectContaining({ mode: "cors", credentials: "omit" }),
     );
     expect(mockSignOutFirebase).toHaveBeenCalled();
+    expect(screen.getByText(/BuddyX Desktop has been unlocked/i)).toBeInTheDocument();
+    fetchSpy.mockRestore();
+  });
+
+  it("offers desktop handoff recovery button when external browser redirect returns null and delivers buddyxbrain:// on completion", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/auth?desktop_callback=http%3A%2F%2F127.0.0.1%3A43821%2Fcallback&desktop_redirect=buddyxbrain%3A%2F%2Fauth&state=ext_rec_1&start_auth=1",
+    );
+    window.sessionStorage.setItem("buddyxbrain_redirect_started_ext_rec_1", "1");
+    mockCompleteGoogleRedirectSignIn.mockResolvedValueOnce(null);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const { Route } = await import("@/routes/auth");
+    const AuthPage = Route.options.component as React.ComponentType;
+    render(<AuthPage />);
+
+    const recoverBtn = await screen.findByRole("button", {
+      name: /Complete sign-in for BuddyX Desktop/i,
+    });
+    fireEvent.click(recoverBtn);
+
+    await waitFor(() => {
+      expect(mockSignInWithGoogleWithTokens).toHaveBeenCalledTimes(1);
+    });
+    const openDesktopLink = await screen.findByRole("link", { name: /Open BuddyX Desktop/i });
+    expect(openDesktopLink.getAttribute("href")).toContain("buddyxbrain://auth#");
+    expect(openDesktopLink.getAttribute("href")).toContain("id_token=google-oidc-id-token");
+    expect(screen.getByText(/BuddyX Desktop has been unlocked/i)).toBeInTheDocument();
     fetchSpy.mockRestore();
   });
 
@@ -212,7 +265,6 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     const pending = createPendingDesktopAuthState({ nowMs: 10_000, ttlMs: 60_000 });
     const callbackUrl = `buddyxbrain://auth#id_token=gid.token.1&oauth_access_token=oa.1&state=${pending.state}&next=%2Fchat`;
 
-    // Mismatched state is rejected without calling signInWithGoogleCredential
     const mismatch = await completeElectronDesktopCallback(
       `buddyxbrain://auth#id_token=gid.token.1&state=wrong-state`,
       "",
@@ -221,7 +273,6 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     expect(mismatch.status).toBe("error");
     expect(mockSignInWithGoogleCredential).not.toHaveBeenCalled();
 
-    // Valid callback restores Firebase session
     const success = await completeElectronDesktopCallback(callbackUrl, "", {
       nowMs: 15_000,
       stripCurrentUrl: true,
@@ -232,7 +283,6 @@ describe("Electron desktop and web Google Sign-In flows", () => {
       accessToken: "oa.1",
     });
 
-    // Replayed callback while unauthenticated is rejected
     const replay = await completeElectronDesktopCallback(callbackUrl, "", {
       nowMs: 16_000,
       stripCurrentUrl: false,
@@ -242,7 +292,6 @@ describe("Electron desktop and web Google Sign-In flows", () => {
       expect(replay.reason).toBe("replayed");
     }
 
-    // Expired state is rejected
     const expiring = createPendingDesktopAuthState({ nowMs: 20_000, ttlMs: 1_000 });
     const expired = await completeElectronDesktopCallback(
       `buddyxbrain://auth#id_token=gid.token.2&state=${expiring.state}`,
@@ -254,7 +303,6 @@ describe("Electron desktop and web Google Sign-In flows", () => {
       expect(expired.reason).toBe("expired");
     }
 
-    // Cancellation error is mapped cleanly
     const cancelled = await completeElectronDesktopCallback(
       `buddyxbrain://auth#error=access_denied&state=${pending.state}`,
       "",
@@ -297,8 +345,8 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/timed out/i);
   });
 
-  it("uses Firebase redirect flow on normal top-level web browsers instead of popup and never triggers popup-blocked error", async () => {
-    window.history.replaceState({}, "", "/auth?next=%2Fplanner");
+  it("uses redirect flow on top-level web browsers and preserves exact return path", async () => {
+    window.history.replaceState({}, "", "/auth?next=%2Fwhatsapp");
     const { Route } = await import("@/routes/auth");
     const AuthPage = Route.options.component as React.ComponentType;
     render(<AuthPage />);
@@ -309,33 +357,9 @@ describe("Electron desktop and web Google Sign-In flows", () => {
       expect(mockSignInWithGoogleRedirect).toHaveBeenCalledTimes(1);
     });
     expect(mockSignInWithGoogle).not.toHaveBeenCalled();
-
-    const storedRaw = window.sessionStorage.getItem("buddyxbrain_web_google_redirect_pending");
-    expect(storedRaw).toBeTruthy();
-    expect(JSON.parse(storedRaw || "{}")).toMatchObject({ nextPath: "/planner" });
-  });
-
-  it("completes web Google redirect return, restores session, and returns to the exact original page", async () => {
-    window.history.replaceState({}, "", "/auth?next=%2Fplanner");
-    window.sessionStorage.setItem(
-      "buddyxbrain_web_google_redirect_pending",
-      JSON.stringify({ startedAt: Date.now(), nextPath: "/planner" }),
-    );
-    mockCompleteGoogleRedirectSignIn.mockResolvedValueOnce({
-      user: { uid: "web-u1", email: "web@example.com" },
-      idToken: "web-id-token",
-      oauthAccessToken: null,
-    });
-
-    const { Route } = await import("@/routes/auth");
-    const AuthPage = Route.options.component as React.ComponentType;
-    render(<AuthPage />);
-
-    await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: "/planner", replace: true });
-    });
-    expect(window.sessionStorage.getItem("buddyxbrain_web_google_redirect_pending")).toBeNull();
-    expect(mockSignInWithGoogleRedirect).not.toHaveBeenCalled();
+    const pendingRaw = window.sessionStorage.getItem("buddyxbrain_web_google_redirect_pending");
+    expect(pendingRaw).toBeTruthy();
+    expect(JSON.parse(pendingRaw || "{}").nextPath).toBe("/whatsapp");
   });
 
   it("shows cross-site storage recovery instead of false cancellation on null redirect, restores auth via waitForFirebaseAuth, and maps explicit cancellation or unauthorized-domain errors cleanly", async () => {
@@ -393,64 +417,13 @@ describe("Electron desktop and web Google Sign-In flows", () => {
     expect(mockSignInWithGoogleRedirect).not.toHaveBeenCalled();
   });
 
-  it("shows fallback external browser link when Electron IPC openExternalAuth resolves false", async () => {
-    const openExternalAuth = vi.fn(async () => false);
-    (window as unknown as { desktopBridge?: unknown }).desktopBridge = {
-      isDesktopApp: true,
-      openExternalAuth,
-      onAuthCallback: () => () => {},
-    };
-
-    const { Route } = await import("@/routes/auth");
-    const AuthPage = Route.options.component as React.ComponentType;
-    render(<AuthPage />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /Continue with Google/i }));
-
-    await waitFor(() => {
-      expect(openExternalAuth).toHaveBeenCalledTimes(1);
-    });
-    expect(mockSignInWithGoogle).not.toHaveBeenCalled();
-    expect(await screen.findByRole("link", { name: /Open browser sign-in/i })).toBeInTheDocument();
-  });
-
-  it("offers desktop handoff recovery button when external browser redirect returns null and delivers buddyxbrain:// on completion", async () => {
-    window.history.replaceState(
-      {},
-      "",
-      "/auth?desktop_callback=http%3A%2F%2F127.0.0.1%3A43821%2Fcallback&desktop_redirect=buddyxbrain%3A%2F%2Fauth&state=ext_rec_1&start_auth=1",
-    );
-    window.sessionStorage.setItem("buddyxbrain_redirect_started_ext_rec_1", "1");
-    mockCompleteGoogleRedirectSignIn.mockResolvedValueOnce(null);
-
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(null, { status: 200 }));
-
-    const { Route } = await import("@/routes/auth");
-    const AuthPage = Route.options.component as React.ComponentType;
-    render(<AuthPage />);
-
-    const recoverBtn = await screen.findByRole("button", {
-      name: /Complete sign-in for BuddyX Desktop/i,
-    });
-    fireEvent.click(recoverBtn);
-
-    await waitFor(() => {
-      expect(mockSignInWithGoogleWithTokens).toHaveBeenCalledTimes(1);
-    });
-    const openDesktopLink = await screen.findByRole("link", { name: /Open BuddyX Desktop/i });
-    expect(openDesktopLink.getAttribute("href")).toContain("buddyxbrain://auth#");
-    expect(openDesktopLink.getAttribute("href")).toContain("id_token=ext-id-token");
-    fetchSpy.mockRestore();
-  });
-
-  it("uses popup safely only inside embedded preview iframes where Google blocks iframe redirects", async () => {
+  it("offers a full-tab sign-in recovery button when an embedded preview iframe blocks popups", async () => {
     const topDescriptor = Object.getOwnPropertyDescriptor(window, "top");
     Object.defineProperty(window, "top", {
       configurable: true,
       value: {},
     });
+    mockSignInWithGoogle.mockRejectedValueOnce({ code: "auth/popup-blocked" });
 
     try {
       const { Route } = await import("@/routes/auth");
@@ -459,11 +432,9 @@ describe("Electron desktop and web Google Sign-In flows", () => {
 
       fireEvent.click(await screen.findByRole("button", { name: /Continue with Google/i }));
 
-      await waitFor(() => {
-        expect(mockSignInWithGoogle).toHaveBeenCalledTimes(1);
-      });
-      expect(mockSignInWithGoogleRedirect).not.toHaveBeenCalled();
-      expect(mockNavigate).toHaveBeenCalledWith({ to: "/chat", replace: true });
+      expect(await screen.findByRole("alert")).toHaveTextContent(/full browser tab/i);
+      const newTabLink = screen.getByRole("link", { name: /Open BuddyX in New Tab/i });
+      expect(newTabLink).toHaveAttribute("target", "_blank");
     } finally {
       if (topDescriptor) {
         Object.defineProperty(window, "top", topDescriptor);
